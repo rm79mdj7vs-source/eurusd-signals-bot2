@@ -1,6 +1,7 @@
 import os
 import requests
 from telegram import Update
+logging.info("NEW SMART BOT CODE RUNNING")
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 TOKEN = os.getenv("BOT_TOKEN")
