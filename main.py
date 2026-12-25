@@ -1,4 +1,5 @@
 import os
+import logging
 import requests
 from telegram import Update
 logging.info("NEW SMART BOT CODE RUNNING")
