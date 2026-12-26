@@ -1,4 +1,3 @@
-
 import os
 import logging
 import threading
@@ -15,12 +14,18 @@ API_KEY = os.getenv("OTCHARTS_API_KEY")
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("OTC_BOT")
 
-SYMBOL = "EURUSD_otc"
 VENUE = "otc"
+SYMBOLS = [
+    "EURUSD_otc",
+    "GBPUSD_otc",
+    "USDJPY_otc",
+    "AUDUSD_otc",
+    "BTCUSD_otc",
+]
 
-prices = deque(maxlen=300)
-live_price = None
-last_tick_time = 0
+prices = {s: deque(maxlen=300) for s in SYMBOLS}
+live_prices = {}
+last_tick_time = {}
 data_lock = threading.Lock()
 
 
@@ -59,32 +64,36 @@ def rsi(values, period=14):
 
 
 def stream_prices():
-    global live_price, last_tick_time
-
     client = Client()
 
     while True:
         try:
-            log.info("Connecting to Pocket Option OTC live stream")
+            log.info("Connecting OTC live stream")
 
-            for tick in client.stream(VENUE, SYMBOL):
+            for tick in client.stream(VENUE, SYMBOLS):
+                symbol = tick.symbol
+                price = float(tick.price)
+
                 with data_lock:
-                    live_price = float(tick.price)
-                    last_tick_time = time.time()
+                    live_prices[symbol] = price
+                    last_tick_time[symbol] = time.time()
 
         except Exception as e:
             log.error("Stream error: %s", e)
             time.sleep(10)
 
 
-def get_signal():
+def get_signal(symbol):
     with data_lock:
-        price = live_price
-        tick_time = last_tick_time
-        values = list(prices)
+        price = live_prices.get(symbol)
+        tick_time = last_tick_time.get(symbol)
+        values = list(prices[symbol])
 
-    if price is None or time.time() - tick_time > 15:
-        return "WAIT", None, "Live data is stale"
+    if price is None or tick_time is None:
+        return "WAIT", None, "Waiting for live data"
+
+    if time.time() - tick_time > 15:
+        return "WAIT", price, "Live data is stale"
 
     if len(values) < 30:
         return "WAIT", price, "Not enough candle history"
@@ -99,44 +108,41 @@ def get_signal():
         return "WAIT", price, "Indicators not ready"
 
     if fast > slow and 52 < strength < 68:
-        return "BUY", price, "EMA trend + RSI confirmation"
+        return "BUY", price, "EMA + RSI confirmation"
 
     if fast < slow and 32 < strength < 48:
-        return "SELL", price, "EMA trend + RSI confirmation"
+        return "SELL", price, "EMA + RSI confirmation"
 
     return "WAIT", price, "Weak or mixed market"
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 EUR/USD OTC Smart Bot is running.\n"
-        "Use /signal to check the signal.\n"
-        "Signals are predictions, not guaranteed profit."
+        "OTC Multi Pair Bot is running.\n"
+        "Use /signal to check all pairs."
     )
 
 
 async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    side, price, reason = get_signal()
+    messages = []
 
-    if side == "BUY":
-        emoji = "🟢"
-    elif side == "SELL":
-        emoji = "🔴"
-    else:
-        emoji = "⏳"
+    for symbol in SYMBOLS:
+        side, price, reason = get_signal(symbol)
 
-    if price is None:
-        price_text = "Live price unavailable"
-    else:
-        price_text = f"{price:.5f}"
+        emoji = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "⏳"
 
-    message = (
-        "EUR/USD OTC\n"
-        f"Signal: {side} {emoji}\n"
-        f"Live Price: {price_text}\n"
-        f"Reason: {reason}\n\n"
-        "⚠️ Prediction only. Profit is not guaranteed."
-    )
+        price_text = f"{price:.5f}" if price else "Unavailable"
+
+        messages.append(
+            f"{symbol}\n"
+            f"Signal: {side} {emoji}\n"
+            f"Price: {price_text}\n"
+            f"Reason: {reason}"
+        )
+
+    message = "\n\n".join(messages)
+
+    message += "\n\n⚠️ Prediction only. Profit is not guaranteed."
 
     await update.message.reply_text(message)
 
@@ -144,20 +150,31 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     if not BOT_TOKEN or not API_KEY:
         raise RuntimeError(
-            "BOT_TOKEN and OTCHARTS_API_KEY must be set in Railway Variables"
+            "BOT_TOKEN and OTCHARTS_API_KEY must be set"
         )
 
     os.environ["OTCHARTS_API_KEY"] = API_KEY
 
     client = Client()
 
-    log.info("Loading candle history...")
-    candles = client.candles(VENUE, SYMBOL, tf=60, limit=100)
+    log.info("Loading candle history")
 
-    for candle in candles:
-        prices.append(float(candle.close))
+    for symbol in SYMBOLS:
+        candles = client.candles(
+            VENUE,
+            symbol,
+            tf=60,
+            limit=100
+        )
 
-    log.info("Loaded %s candles", len(prices))
+        for candle in candles:
+            prices[symbol].append(float(candle.close))
+
+        log.info(
+            "Loaded %s candles for %s",
+            len(prices[symbol]),
+            symbol
+        )
 
     threading.Thread(
         target=stream_prices,
@@ -169,7 +186,8 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("signal", signal))
 
-    log.info("SMART OTC TELEGRAM BOT STARTED")
+    log.info("OTC MULTI PAIR BOT STARTED")
+
     app.run_polling()
 
 
