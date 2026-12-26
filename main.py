@@ -1,4 +1,3 @@
-
 import os
 import logging
 import threading
@@ -36,7 +35,15 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-client = Client()
+client = None
+
+if API_KEY:
+    os.environ["OTCHARTS_API_KEY"] = API_KEY
+    try:
+        client = Client()
+        logging.info("OTCharts client initialized")
+    except Exception as e:
+        logging.error(f"API client error: {e}")
 
 prices = {
     symbol: deque(maxlen=300)
@@ -45,6 +52,9 @@ prices = {
 
 live_prices = {}
 last_tick_time = {}
+current_minute = {}
+current_candle_close = {}
+
 lock = threading.Lock()
 
 
@@ -92,14 +102,17 @@ def get_signal(symbol):
         live = live_prices.get(symbol)
         tick_time = last_tick_time.get(symbol)
 
+    if not API_KEY or client is None:
+        return "WAIT", "API چالاک نینە"
+
     if live is None or tick_time is None:
-        return "WAIT", "داتایێن بازارێ نینن"
+        return "WAIT", "چاڤەرێ داتایێن بازارێ"
 
     if time.time() - tick_time > 15:
         return "WAIT", "داتایێن بازارێ کەڤنە"
 
     if len(data) < 30:
-        return "WAIT", "داتایێن کەمە"
+        return "WAIT", "داتایێن کاندڵان کەمە"
 
     fast = ema(data, EMA_FAST)
     slow = ema(data, EMA_SLOW)
@@ -108,16 +121,54 @@ def get_signal(symbol):
     if fast is None or slow is None or rsi is None:
         return "WAIT", "داتایێن پێدڤی نینن"
 
-    if fast > slow and 52 <= rsi <= 68 and live > data[-1]:
-        return "BUY", f"EMA و RSI پشتەڤانی BUY دکەن | RSI {rsi:.1f}"
+    last_close = data[-1]
 
-    if fast < slow and 32 <= rsi <= 48 and live < data[-1]:
-        return "SELL", f"EMA و RSI پشتەڤانی SELL دکەن | RSI {rsi:.1f}"
+    if fast > slow and 52 <= rsi <= 68 and live > last_close:
+        return "BUY", f"EMA + RSI | RSI {rsi:.1f}"
+
+    if fast < slow and 32 <= rsi <= 48 and live < last_close:
+        return "SELL", f"EMA + RSI | RSI {rsi:.1f}"
 
     return "WAIT", f"سیگناڵێ ڕوون نینە | RSI {rsi:.1f}"
 
 
+def load_history():
+    if client is None:
+        logging.warning("API not configured; history skipped")
+        return
+
+    logging.info("Loading OTC candle history")
+
+    for symbol in SYMBOLS:
+        try:
+            candles = client.candles(
+                VENUE,
+                symbol,
+                tf=60,
+                limit=100
+            )
+
+            loaded = []
+
+            for candle in candles:
+                loaded.append(float(candle.close))
+
+            with lock:
+                prices[symbol].extend(loaded)
+
+            logging.info(
+                f"Loaded {len(loaded)} candles for {symbol}"
+            )
+
+        except Exception as e:
+            logging.error(f"History error {symbol}: {e}")
+
+
 def stream_prices():
+    if client is None:
+        logging.warning("API stream disabled")
+        return
+
     while True:
         try:
             logging.info("Connecting to OTC stream")
@@ -129,9 +180,29 @@ def stream_prices():
                 if symbol not in SYMBOLS:
                     continue
 
+                minute = int(time.time() // 60)
+
                 with lock:
                     live_prices[symbol] = price
                     last_tick_time[symbol] = time.time()
+
+                    previous_minute = current_minute.get(symbol)
+
+                    if previous_minute is None:
+                        current_minute[symbol] = minute
+                        current_candle_close[symbol] = price
+
+                    elif minute != previous_minute:
+                        previous_close = current_candle_close.get(symbol)
+
+                        if previous_close is not None:
+                            prices[symbol].append(previous_close)
+
+                        current_minute[symbol] = minute
+                        current_candle_close[symbol] = price
+
+                    else:
+                        current_candle_close[symbol] = price
 
         except Exception as e:
             logging.error(f"Stream error: {e}")
@@ -141,8 +212,10 @@ def stream_prices():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🤖 OTC Signal Bot چالاکە\n"
+        "سیگناڵ بۆ یارمەتییا تریدکرنێ.\n\n"
         "بۆ سیگناڵ: /signal\n"
-        "بۆ لیستا جوتان: /pairs"
+        "بۆ جوتان: /pairs\n"
+        "بۆ دۆخێ بوت: /status"
     )
 
 
@@ -166,7 +239,6 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
         "\n\n".join(messages)
-        + "\n\n⚠️ ئەڤە پێشبینییە، قازانج دڵنیایی نینە."
     )
 
 
@@ -176,47 +248,43 @@ async def pairs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    api_status = "Connected" if client else "Not configured"
+
+    with lock:
+        active = sum(
+            1 for symbol in SYMBOLS
+            if symbol in last_tick_time
+            and time.time() - last_tick_time[symbol] < 15
+        )
+
+    await update.message.reply_text(
+        f"Bot: Running\n"
+        f"API: {api_status}\n"
+        f"Live pairs: {active}/{len(SYMBOLS)}"
+    )
+
+
 def main():
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing")
+        raise RuntimeError("BOT_TOKEN missing in Railway Variables")
 
-    if not API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY missing")
+    if client:
+        load_history()
 
-    os.environ["OTCHARTS_API_KEY"] = API_KEY
-
-    logging.info("Loading OTC candle history")
-
-    for symbol in SYMBOLS:
-        try:
-            candles = client.candles(
-                VENUE,
-                symbol,
-                tf=60,
-                limit=100
-            )
-
-            for candle in candles:
-                with lock:
-                    prices[symbol].append(float(candle.close))
-
-            logging.info(f"Loaded history: {symbol}")
-
-        except Exception as e:
-            logging.error(f"History error {symbol}: {e}")
-
-    threading.Thread(
-        target=stream_prices,
-        daemon=True
-    ).start()
+        threading.Thread(
+            target=stream_prices,
+            daemon=True
+        ).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("signal", signal))
     app.add_handler(CommandHandler("pairs", pairs))
+    app.add_handler(CommandHandler("status", status))
 
-    logging.info("OTC BOT STARTED")
+    logging.info("OTC SIGNAL BOT STARTED")
 
     app.run_polling()
 
