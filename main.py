@@ -1,15 +1,20 @@
 
 import os
+import time
+import uuid
+import csv
 import logging
 import threading
-import time
+import sqlite3
 from collections import deque
+from datetime import datetime
 
 from otcharts import Client
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-# SETTINGS
+# ================= SETTINGS =================
+
 VENUE = "otc"
 
 SYMBOLS = [
@@ -28,6 +33,8 @@ TEST_SECONDS = 5
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_KEY = os.getenv("OTCHARTS_API_KEY")
 
+DB_PATH = os.getenv("SQLITE_PATH", "signals.db")
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s"
@@ -37,27 +44,109 @@ client = None
 
 if API_KEY:
     os.environ["OTCHARTS_API_KEY"] = API_KEY
-    try:
-        client = Client()
-        logging.info("OTCharts client initialized")
-    except Exception as e:
-        logging.error(f"API client error: {e}")
+    client = Client()
 
 prices = {s: deque(maxlen=300) for s in SYMBOLS}
 live_prices = {}
 last_tick_time = {}
 current_minute = {}
 current_candle_close = {}
+pending_tests = []
 
 lock = threading.Lock()
+db_lock = threading.Lock()
 
-pending_tests = []
-test_results = {
-    "WIN": 0,
-    "LOSS": 0,
-    "TIE": 0
-}
+# ================= DATABASE =================
 
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    with db_lock:
+        conn = db()
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS signals (
+                id TEXT PRIMARY KEY,
+                created_at TEXT,
+                symbol TEXT,
+                direction TEXT,
+                entry_price REAL,
+                final_price REAL,
+                result TEXT,
+                status TEXT
+            )
+        """)
+        conn.commit()
+        conn.close()
+
+def save_signal(signal_id, symbol, direction, entry):
+    with db_lock:
+        conn = db()
+        conn.execute("""
+            INSERT INTO signals
+            (id, created_at, symbol, direction,
+             entry_price, final_price, result, status)
+            VALUES (?, ?, ?, ?, ?, NULL, NULL, 'PENDING')
+        """, (
+            signal_id,
+            datetime.utcnow().isoformat(),
+            symbol,
+            direction,
+            entry
+        ))
+        conn.commit()
+        conn.close()
+
+def update_signal(signal_id, final_price, result):
+    with db_lock:
+        conn = db()
+        conn.execute("""
+            UPDATE signals
+            SET final_price=?, result=?, status='DONE'
+            WHERE id=?
+        """, (final_price, result, signal_id))
+        conn.commit()
+        conn.close()
+
+def get_stats():
+    with db_lock:
+        conn = db()
+        rows = conn.execute("""
+            SELECT symbol, result, COUNT(*) AS count
+            FROM signals
+            WHERE status='DONE'
+            GROUP BY symbol, result
+        """).fetchall()
+        conn.close()
+
+    data = {
+        s: {"WIN": 0, "LOSS": 0, "TIE": 0}
+        for s in SYMBOLS
+    }
+
+    for row in rows:
+        if row["symbol"] in data and row["result"] in data[row["symbol"]]:
+            data[row["symbol"]][row["result"]] = row["count"]
+
+    return data
+
+def get_history(limit=15):
+    with db_lock:
+        conn = db()
+        rows = conn.execute("""
+            SELECT created_at, symbol, direction,
+                   entry_price, final_price, result
+            FROM signals
+            WHERE status='DONE'
+            ORDER BY created_at DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        conn.close()
+    return rows
+
+# ================= INDICATORS =================
 
 def ema(values, period):
     if len(values) < period:
@@ -66,26 +155,31 @@ def ema(values, period):
     result = sum(values[:period]) / period
     multiplier = 2 / (period + 1)
 
-    for price in values[period:]:
-        result = price * multiplier + result * (1 - multiplier)
+    for value in values[period:]:
+        result = value * multiplier + result * (1 - multiplier)
 
     return result
 
-
-def calculate_rsi(values, period=14):
-    if len(values) < period + 1:
+def rsi(values, period=14):
+    if len(values) <= period:
         return None
 
-    changes = [
-        values[i] - values[i - 1]
-        for i in range(len(values) - period, len(values))
-    ]
+    gains = []
+    losses = []
 
-    gains = [x for x in changes if x > 0]
-    losses = [-x for x in changes if x < 0]
+    for i in range(1, period + 1):
+        change = values[i] - values[i - 1]
+        gains.append(max(change, 0))
+        losses.append(abs(min(change, 0)))
 
     avg_gain = sum(gains) / period
     avg_loss = sum(losses) / period
+
+    for i in range(period + 1, len(values)):
+        change = values[i] - values[i - 1]
+
+        avg_gain = (avg_gain * (period - 1) + max(change, 0)) / period
+        avg_loss = (avg_loss * (period - 1) + abs(min(change, 0))) / period
 
     if avg_loss == 0:
         return 100
@@ -93,64 +187,64 @@ def calculate_rsi(values, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
+# ================= SIGNAL =================
 
 def get_signal(symbol):
     with lock:
         data = list(prices[symbol])
-        live = live_prices.get(symbol)
+        price = live_prices.get(symbol)
         tick_time = last_tick_time.get(symbol)
 
-    if not client:
-        return "WAIT", "API چالاک نینە"
+    if price is None:
+        return "WAIT", None, "No live price"
 
-    if live is None or tick_time is None:
-        return "WAIT", "چاڤەرێ داتایێن بازارێ"
-
-    if time.time() - tick_time > 15:
-        return "WAIT", "داتایێن بازارێ کەڤنە"
+    if tick_time is None or time.time() - tick_time > 15:
+        return "WAIT", price, "Live data stale"
 
     if len(data) < 30:
-        return "WAIT", "داتایێن کاندڵان کەمە"
+        return "WAIT", price, "Not enough candles"
 
     fast = ema(data, EMA_FAST)
     slow = ema(data, EMA_SLOW)
-    rsi = calculate_rsi(data, RSI_PERIOD)
+    rsi_value = rsi(data, RSI_PERIOD)
 
-    if fast is None or slow is None or rsi is None:
-        return "WAIT", "داتایێن پێدڤی نینن"
+    if fast is None or slow is None or rsi_value is None:
+        return "WAIT", price, "Indicators unavailable"
 
-    last_close = data[-1]
+    if fast > slow and rsi_value > 50:
+        return "BUY", price, "Bullish"
 
-    if fast > slow and 52 <= rsi <= 68 and live > last_close:
-        return "BUY", f"EMA + RSI | RSI {rsi:.1f}"
+    if fast < slow and rsi_value < 50:
+        return "SELL", price, "Bearish"
 
-    if fast < slow and 32 <= rsi <= 48 and live < last_close:
-        return "SELL", f"EMA + RSI | RSI {rsi:.1f}"
+    return "WAIT", price, "No clear signal"
 
-    return "WAIT", f"سیگناڵێ ڕوون نینە | RSI {rsi:.1f}"
-
+# ================= HISTORY =================
 
 def load_history():
     if not client:
-        logging.warning("API not configured")
+        logging.error("API key missing")
         return
 
     for symbol in SYMBOLS:
         try:
             candles = client.candles(
-                VENUE, symbol, tf=60, limit=100
+                VENUE,
+                symbol,
+                tf=60,
+                limit=100
             )
 
-            loaded = [float(candle.close) for candle in candles]
-
             with lock:
-                prices[symbol].extend(loaded)
+                for candle in candles:
+                    prices[symbol].append(float(candle["close"]))
 
-            logging.info(f"Loaded {len(loaded)} candles for {symbol}")
+            logging.info("History loaded %s", symbol)
 
         except Exception as e:
-            logging.error(f"History error {symbol}: {e}")
+            logging.error("History error %s: %s", symbol, e)
 
+# ================= STREAM =================
 
 def stream_prices():
     if not client:
@@ -158,33 +252,29 @@ def stream_prices():
 
     while True:
         try:
-            logging.info("Connecting to OTC stream")
+            logging.info("Connecting OTC stream")
 
             for tick in client.stream(VENUE, SYMBOLS):
-                symbol = tick.symbol
-                price = float(tick.price)
+                symbol = tick.get("symbol")
+                price = tick.get("price")
 
-                if symbol not in SYMBOLS:
+                if symbol not in SYMBOLS or price is None:
                     continue
 
-                minute = int(time.time() // 60)
+                price = float(price)
+                now = time.time()
+                minute = int(now // 60)
 
                 with lock:
                     live_prices[symbol] = price
-                    last_tick_time[symbol] = time.time()
+                    last_tick_time[symbol] = now
 
-                    previous_minute = current_minute.get(symbol)
-
-                    if previous_minute is None:
+                    if symbol not in current_minute:
                         current_minute[symbol] = minute
                         current_candle_close[symbol] = price
 
-                    elif minute != previous_minute:
-                        previous_close = current_candle_close.get(symbol)
-
-                        if previous_close is not None:
-                            prices[symbol].append(previous_close)
-
+                    elif minute != current_minute[symbol]:
+                        prices[symbol].append(current_candle_close[symbol])
                         current_minute[symbol] = minute
                         current_candle_close[symbol] = price
 
@@ -192,189 +282,189 @@ def stream_prices():
                         current_candle_close[symbol] = price
 
         except Exception as e:
-            logging.error(f"Stream error: {e}")
+            logging.error("Stream error: %s", e)
             time.sleep(15)
 
+# ================= RESULT TEST =================
 
 def test_worker():
     while True:
         now = time.time()
-        finished = []
 
         with lock:
-            for item in pending_tests[:]:
-                if now >= item["finish_at"]:
-                    symbol = item["symbol"]
-                    final_price = live_prices.get(symbol)
+            ready = [x for x in pending_tests if now >= x["finish_time"]]
 
-                    if final_price is None:
-                        continue
+            for item in ready:
+                pending_tests.remove(item)
 
-                    entry = item["entry"]
-                    direction = item["direction"]
+        for item in ready:
+            with lock:
+                final_price = live_prices.get(item["symbol"])
 
-                    if final_price == entry:
-                        result = "TIE"
-                    elif direction == "BUY":
-                        result = "WIN" if final_price > entry else "LOSS"
-                    else:
-                        result = "WIN" if final_price < entry else "LOSS"
+            if final_price is None:
+                result = "TIE"
 
-                    test_results[result] += 1
+            elif item["direction"] == "BUY":
+                result = "WIN" if final_price > item["entry"] else (
+                    "LOSS" if final_price < item["entry"] else "TIE"
+                )
 
-                    finished.append(
-                        f'{symbol} {direction}: {result} '
-                        f'({entry} -> {final_price})'
-                    )
+            else:
+                result = "WIN" if final_price < item["entry"] else (
+                    "LOSS" if final_price > item["entry"] else "TIE"
+                )
 
-                    pending_tests.remove(item)
+            update_signal(item["id"], final_price, result)
 
-        for message in finished:
-            logging.info("5s TEST RESULT: " + message)
+            logging.info(
+                "RESULT %s %s %s",
+                item["symbol"],
+                item["direction"],
+                result
+            )
 
-        time.sleep(0.2)
+        time.sleep(0.5)
 
+# ================= TELEGRAM =================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 OTC Signal Bot چالاکە\n"
-        "سیگناڵ بۆ یارمەتییا تریدکرنێ.\n\n"
+        "🤖 OTC Bot چالاکە\n\n"
         "/signal - سیگناڵ\n"
-        "/pairs - جوتێن دراڤێ\n"
-        "/status - دۆخێ بوت\n"
-        "/stats - ئامارێن تاقیکرنێ"
+        "/pairs - Pair\n"
+        "/status - دۆخ\n"
+        "/stats - ئامار\n"
+        "/history - سیگناڵێن دوماهیک"
     )
 
-
-async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    messages = []
+async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    output = []
 
     for symbol in SYMBOLS:
-        action, reason = get_signal(symbol)
+        direction, price, reason = get_signal(symbol)
 
-        with lock:
-            price = live_prices.get(symbol)
-
-            if action in ("BUY", "SELL") and price is not None:
-                pending_tests.append({
-                    "symbol": symbol,
-                    "direction": action,
-                    "entry": price,
-                    "start_at": time.time(),
-                    "finish_at": time.time() + TEST_SECONDS
-                })
-
-        price_text = f"{price:.5f}" if price else "N/A"
-
-        messages.append(
-            f"{symbol}\n"
-            f"Signal: {action}\n"
-            f"Price: {price_text}\n"
-            f"Reason: {reason}"
+        output.append(
+            f"{symbol}\nSignal: {direction}\n"
+            f"Price: {price}\nReason: {reason}\n"
         )
 
-    await update.message.reply_text("\n\n".join(messages))
+        if direction in ["BUY", "SELL"] and price is not None:
+            signal_id = str(uuid.uuid4())
 
+            save_signal(signal_id, symbol, direction, price)
 
-async def pairs(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "جوتێن دراڤێ:\n" + "\n".join(SYMBOLS)
-    )
+            with lock:
+                pending_tests.append({
+                    "id": signal_id,
+                    "symbol": symbol,
+                    "direction": direction,
+                    "entry": price,
+                    "finish_time": time.time() + TEST_SECONDS
+                })
 
+    await update.message.reply_text("\n".join(output))
 
-async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    now = time.time()
+async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("\n".join(SYMBOLS))
+
+async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    live = 0
 
     with lock:
-        live_symbols = [
-            symbol for symbol in SYMBOLS
-            if symbol in last_tick_time
-            and now - last_tick_time[symbol] < 15
-            and symbol in live_prices
-        ]
+        for symbol in SYMBOLS:
+            tick = last_tick_time.get(symbol)
+            if tick and time.time() - tick <= 15:
+                live += 1
 
-        waiting_symbols = [
-            symbol for symbol in SYMBOLS
-            if symbol not in live_symbols
-        ]
-
-    if not client:
-        api_status = "NOT CONFIGURED"
-    elif len(live_symbols) == len(SYMBOLS):
-        api_status = "LIVE"
-    elif len(live_symbols) > 0:
-        api_status = "PARTIAL"
-    else:
-        api_status = "NO LIVE DATA"
-
-    message = (
-        "🤖 BOT STATUS\n\n"
-        "Bot: Running\n"
-        f"API: {api_status}\n"
-        f"Live pairs: {len(live_symbols)}/{len(SYMBOLS)}\n\n"
-        "LIVE PAIRS:\n"
+    state = "LIVE" if live == len(SYMBOLS) else (
+        "PARTIAL" if live > 0 else "NO LIVE DATA"
     )
-
-    message += (
-        "\n".join(live_symbols)
-        if live_symbols
-        else "No live pairs"
-    )
-
-    if waiting_symbols:
-        message += "\n\nWAITING PAIRS:\n"
-        message += "\n".join(waiting_symbols)
-
-    await update.message.reply_text(message)
-
-
-async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    with lock:
-        wins = test_results["WIN"]
-        losses = test_results["LOSS"]
-        ties = test_results["TIE"]
-        total = wins + losses + ties
-
-    win_rate = (wins / (wins + losses) * 100) if wins + losses else 0
 
     await update.message.reply_text(
-        "5s Signal Test Stats\n"
-        f"Total: {total}\n"
-        f"WIN: {wins}\n"
-        f"LOSS: {losses}\n"
-        f"TIE: {ties}\n"
-        f"Win Rate: {win_rate:.1f}%"
+        f"Bot: Running\nAPI: {state}\nLive pairs: {live}/{len(SYMBOLS)}"
     )
 
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = get_stats()
+    output = ["📊 SIGNAL STATISTICS\n"]
+
+    total_win = 0
+    total_loss = 0
+    total_tie = 0
+
+    for symbol in SYMBOLS:
+        wins = data[symbol]["WIN"]
+        losses = data[symbol]["LOSS"]
+        ties = data[symbol]["TIE"]
+
+        count = wins + losses
+        rate = wins / count * 100 if count else 0
+
+        total_win += wins
+        total_loss += losses
+        total_tie += ties
+
+        output.append(
+            f"{symbol}\nWIN: {wins}\nLOSS: {losses}\n"
+            f"TIE: {ties}\nWin Rate: {rate:.2f}%\n"
+        )
+
+    count = total_win + total_loss
+    rate = total_win / count * 100 if count else 0
+
+    output.append(
+        f"OVERALL\nWIN: {total_win}\nLOSS: {total_loss}\n"
+        f"TIE: {total_tie}\nWin Rate: {rate:.2f}%"
+    )
+
+    await update.message.reply_text("\n".join(output))
+
+async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    rows = get_history()
+
+    if not rows:
+        await update.message.reply_text("هیچ سیگناڵێ تۆمار نەبوویە.")
+        return
+
+    output = ["📜 LAST SIGNALS\n"]
+
+    for row in rows:
+        output.append(
+            f"{row['symbol']} {row['direction']}\n"
+            f"Entry: {row['entry_price']}\n"
+            f"Final: {row['final_price']}\n"
+            f"Result: {row['result']}\n"
+        )
+
+    await update.message.reply_text("\n".join(output))
+
+# ================= MAIN =================
 
 def main():
+    init_db()
+
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing in Railway Variables")
+        raise RuntimeError("BOT_TOKEN missing")
 
-    if client:
-        load_history()
+    if not API_KEY:
+        raise RuntimeError("OTCHARTS_API_KEY missing")
 
-        threading.Thread(
-            target=stream_prices,
-            daemon=True
-        ).start()
+    load_history()
 
-        threading.Thread(
-            target=test_worker,
-            daemon=True
-        ).start()
+    threading.Thread(target=stream_prices, daemon=True).start()
+    threading.Thread(target=test_worker, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("signal", signal))
-    app.add_handler(CommandHandler("pairs", pairs))
-    app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("stats", stats))
+    app.add_handler(CommandHandler("signal", signal_command))
+    app.add_handler(CommandHandler("pairs", pairs_command))
+    app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("stats", stats_command))
+    app.add_handler(CommandHandler("history", history_command))
 
-    logging.info("OTC SIGNAL BOT STARTED")
+    logging.info("OTC BOT STARTED")
     app.run_polling()
-
 
 if __name__ == "__main__":
     main()
