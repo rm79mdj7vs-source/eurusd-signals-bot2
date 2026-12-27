@@ -1,14 +1,11 @@
 import os
 import logging
 import asyncio
-from datetime import datetime
+import time
+from collections import deque
 
 from otcharts import Client
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -16,13 +13,10 @@ from telegram.ext import (
     ContextTypes
 )
 
-# ================= SETTINGS =================
-
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 
 VENUE = "otc"
-TIMEFRAME = 60
 
 SYMBOLS = {
     "EUR/USD": "EURUSD_otc",
@@ -32,19 +26,9 @@ SYMBOLS = {
     "BTC/USD": "BTCUSD_otc"
 }
 
-EMA_FAST = 9
-EMA_SLOW = 21
-RSI_PERIOD = 14
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
-)
-
+logging.basicConfig(level=logging.INFO)
 client = Client()
 
-
-# ================= MENU =================
 
 def main_menu():
     keyboard = [
@@ -64,140 +48,77 @@ def main_menu():
             InlineKeyboardButton("🔄 دۆخ", callback_data="status")
         ]
     ]
-
     return InlineKeyboardMarkup(keyboard)
 
 
-# ================= INDICATORS =================
-
-def calculate_ema(values, period):
-    if len(values) < period:
-        return None
-
-    ema = sum(values[:period]) / period
-    multiplier = 2 / (period + 1)
-
-    for value in values[period:]:
-        ema = (value - ema) * multiplier + ema
-
-    return ema
-
-
-def calculate_rsi(values, period=14):
-    if len(values) <= period:
-        return None
-
-    gains = []
-    losses = []
-
-    for i in range(1, len(values)):
-        change = values[i] - values[i - 1]
-
-        gains.append(max(change, 0))
-        losses.append(max(-change, 0))
-
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-
-    if avg_loss == 0:
-        return 100
-
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
-
-
-# ================= SIGNAL =================
-
-def get_signal(pair):
+def get_live_signal(pair):
     symbol = SYMBOLS[pair]
+    prices = deque()
+    start = time.time()
 
     try:
-        candles = client.candles(
-            VENUE,
-            symbol,
-            tf=TIMEFRAME,
-            limit=100
-        )
+        for tick in client.stream(VENUE, symbol):
+            now = time.time()
+            prices.append((now, float(tick.price)))
 
-        if not candles or len(candles) < 30:
-            return pair, "WAIT", None, "داتای کافی نینە"
+            while prices and now - prices[0][0] > 5:
+                prices.popleft()
 
-        closes = [float(c.close) for c in candles]
+            if now - start >= 5 and len(prices) >= 3:
+                break
 
-        ema_fast = calculate_ema(closes, EMA_FAST)
-        ema_slow = calculate_ema(closes, EMA_SLOW)
-        rsi = calculate_rsi(closes, RSI_PERIOD)
+        if len(prices) < 3:
+            return pair, "WAIT", None, "داتای Live کافی نینە"
 
-        price = closes[-1]
+        first_price = prices[0][1]
+        last_price = prices[-1][1]
 
-        if ema_fast is None or ema_slow is None or rsi is None:
-            return pair, "WAIT", price, "داتای کافی نینە"
+        change = last_price - first_price
 
-        if ema_fast > ema_slow and 52 <= rsi <= 68:
+        if change > 0:
             signal = "BUY"
-
-        elif ema_fast < ema_slow and 32 <= rsi <= 48:
+        elif change < 0:
             signal = "SELL"
-
         else:
             signal = "WAIT"
 
-        return pair, signal, price, f"EMA + RSI | RSI: {rsi:.1f}"
+        return pair, signal, last_price, f"Live 5s | Change: {change}"
 
-    except Exception as e:
-        logging.exception("Signal error for %s", pair)
+    except Exception:
+        logging.exception("Live signal error")
         return pair, "WAIT", None, "کێشە د API دا"
 
-
-# ================= SIGNAL MESSAGE =================
 
 def format_signal(pair, signal, price, reason):
     if signal == "BUY":
         emoji = "🟢"
         text = "BUY / کڕین"
-
     elif signal == "SELL":
         emoji = "🔴"
         text = "SELL / فرۆتن"
-
     else:
         emoji = "⏳"
         text = "WAIT / چاڤەرێ بکە"
 
-    if price is None:
-        price_text = "N/A"
-    else:
-        price_text = f"{price:.5f}"
+    price_text = "N/A" if price is None else str(price)
 
     return (
         f"📊 {pair}\n\n"
         f"سیگناڵ: {emoji} {text}\n"
         f"نرخ: {price_text}\n"
-        f"هۆکار: {reason}\n\n"
-        f"⏱️ تایم فریم: 1 خولەک"
+        f"Expiry: 5 Seconds\n"
+        f"هۆکار: {reason}"
     )
 
 
-# ================= START =================
-
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "سڵاو! 🤖\n"
-        "جفتێ دڤێت هەلبژێرە بۆ وەرگرتنا سیگناڵێ:",
+        "جفتێ دڤێت هەلبژێرە بۆ سیگناڵێ ٥ چرکەیی:",
         reply_markup=main_menu()
     )
 
 
-# ================= BUTTONS =================
-
-async def button_handler(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
@@ -210,9 +131,9 @@ async def button_handler(
             await query.message.reply_text("جفت نەهاتە دیتن.")
             return
 
-        await query.message.reply_text("⏳ سیگناڵ دێ هێتە ئامادەکرن...")
+        await query.message.reply_text("⏳ داتایێ Live دپشکنم...")
 
-        result = await asyncio.to_thread(get_signal, pair)
+        result = await asyncio.to_thread(get_live_signal, pair)
         pair, signal, price, reason = result
 
         await query.message.reply_text(
@@ -223,34 +144,26 @@ async def button_handler(
     elif data == "stats":
         await query.message.reply_text(
             "📊 ئامار\n"
-            "بوت چالاکە.\n"
-            "ئامارێ بردن و زەرەر هێشتا نەهاتە پشکنین.",
+            "سیگناڵان هێشتا نەهاتنە تاقیکرن.",
             reply_markup=main_menu()
         )
 
     elif data == "status":
         await query.message.reply_text(
-            "🤖 دۆخێ بوت: چالاک\n"
-            "📡 API: دەمێ سیگناڵێ داوا بکەی دێ هێتە پشکنین\n"
-            "📈 جفت: 5",
+            "🤖 Bot: Running\n"
+            "📡 API: Live stream\n"
+            "📈 Pairs: 5\n"
+            "⏱️ Expiry: 5 Seconds",
             reply_markup=main_menu()
         )
 
-    elif data == "menu":
-        await query.message.reply_text(
-            "جفتێ هەلبژێرە:",
-            reply_markup=main_menu()
-        )
-
-
-# ================= RUN =================
 
 def main():
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN لە Railway Variables دا نینە")
+        raise RuntimeError("BOT_TOKEN missing")
 
     if not OTCHARTS_API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY لە Railway Variables دا نینە")
+        raise RuntimeError("OTCHARTS_API_KEY missing")
 
     app = Application.builder().token(BOT_TOKEN).build()
 
@@ -258,7 +171,6 @@ def main():
     app.add_handler(CallbackQueryHandler(button_handler))
 
     logging.info("Bot started")
-
     app.run_polling()
 
 
