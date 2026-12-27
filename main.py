@@ -1,17 +1,13 @@
+
 import os
 import logging
-import asyncio
+import threading
 import time
 from collections import deque
 
 from otcharts import Client
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    ContextTypes
-)
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
@@ -23,8 +19,14 @@ SYMBOLS = {
     "GBP/USD": "GBPUSD_otc",
     "USD/JPY": "USDJPY_otc",
     "AUD/USD": "AUDUSD_otc",
-    "BTC/USD": "BTCUSD_otc"
+    "BTC/USD": "BTCUSD_otc",
 }
+
+# Live prices stored in memory
+prices = {pair: deque(maxlen=300) for pair in SYMBOLS}
+last_tick = {pair: 0 for pair in SYMBOLS}
+stream_status = "Starting"
+lock = threading.Lock()
 
 logging.basicConfig(level=logging.INFO)
 client = Client()
@@ -34,77 +36,109 @@ def main_menu():
     keyboard = [
         [
             InlineKeyboardButton("💶 EUR/USD", callback_data="pair_EUR/USD"),
-            InlineKeyboardButton("💷 GBP/USD", callback_data="pair_GBP/USD")
+            InlineKeyboardButton("💷 GBP/USD", callback_data="pair_GBP/USD"),
         ],
         [
             InlineKeyboardButton("💴 USD/JPY", callback_data="pair_USD/JPY"),
-            InlineKeyboardButton("🇦🇺 AUD/USD", callback_data="pair_AUD/USD")
+            InlineKeyboardButton("🇦🇺 AUD/USD", callback_data="pair_AUD/USD"),
         ],
-        [
-            InlineKeyboardButton("₿ BTC/USD", callback_data="pair_BTC/USD")
-        ],
+        [InlineKeyboardButton("₿ BTC/USD", callback_data="pair_BTC/USD")],
         [
             InlineKeyboardButton("📊 ئامار", callback_data="stats"),
-            InlineKeyboardButton("🔄 دۆخ", callback_data="status")
-        ]
+            InlineKeyboardButton("🔄 دۆخ", callback_data="status"),
+        ],
     ]
     return InlineKeyboardMarkup(keyboard)
 
 
-def get_live_signal(pair):
-    symbol = SYMBOLS[pair]
-    prices = deque()
-    start = time.time()
+def live_worker():
+    global stream_status
 
-    try:
-        for tick in client.stream(VENUE, symbol):
-            now = time.time()
-            prices.append((now, float(tick.price)))
+    while True:
+        try:
+            stream_status = "Connecting"
 
-            while prices and now - prices[0][0] > 5:
-                prices.popleft()
+            for tick in client.stream(VENUE, list(SYMBOLS.values())):
+                pair = next(
+                    (p for p, s in SYMBOLS.items() if s == tick.symbol),
+                    None
+                )
 
-            if now - start >= 5 and len(prices) >= 3:
-                break
+                if pair is None:
+                    continue
 
-        if len(prices) < 3:
-            return pair, "WAIT", None, "داتای Live کافی نینە"
+                price = float(tick.price)
+                tick_time = float(tick.time)
 
-        first_price = prices[0][1]
-        last_price = prices[-1][1]
+                with lock:
+                    prices[pair].append((tick_time, price))
+                    last_tick[pair] = time.time()
 
-        change = last_price - first_price
+                stream_status = "LIVE"
 
-        if change > 0:
-            signal = "BUY"
-        elif change < 0:
-            signal = "SELL"
-        else:
-            signal = "WAIT"
+        except Exception:
+            logging.exception("Stream error")
+            stream_status = "Reconnect"
+            time.sleep(3)
 
-        return pair, signal, last_price, f"Live 5s | Change: {change}"
 
-    except Exception:
-        logging.exception("Live signal error")
-        return pair, "WAIT", None, "کێشە د API دا"
+def get_signal(pair):
+    with lock:
+        data = list(prices[pair])
+        tick_age = time.time() - last_tick[pair]
+
+    if len(data) < 10:
+        return "WAIT", None, "Live ticks کافی نینن"
+
+    if tick_age > 3:
+        return "WAIT", data[-1][1], "داتای Live کۆنە"
+
+    # Keep recent ticks only
+    now = data[-1][0]
+    recent = [(t, p) for t, p in data if now - t <= 8]
+
+    if len(recent) < 8:
+        return "WAIT", data[-1][1], "داتای کافی نینە"
+
+    values = [p for t, p in recent]
+    price = values[-1]
+
+    # Ignore very small movements
+    move = values[-1] - values[0]
+    min_move = abs(price) * 0.00002
+
+    if abs(move) < min_move:
+        return "WAIT", price, "جوڵەیا بازارێ لاوازە"
+
+    # Direction and short-term confirmation
+    up_ticks = sum(values[i] > values[i - 1] for i in range(1, len(values)))
+    down_ticks = sum(values[i] < values[i - 1] for i in range(1, len(values)))
+
+    if move > 0 and up_ticks >= 6 and up_ticks > down_ticks * 1.5:
+        return "BUY", price, "Live trend up"
+
+    if move < 0 and down_ticks >= 6 and down_ticks > up_ticks * 1.5:
+        return "SELL", price, "Live trend down"
+
+    return "WAIT", price, "پشتڕاستکرنا ئاراستە نینە"
 
 
 def format_signal(pair, signal, price, reason):
     if signal == "BUY":
         emoji = "🟢"
-        text = "BUY / کڕین"
+        label = "BUY / کڕین"
     elif signal == "SELL":
         emoji = "🔴"
-        text = "SELL / فرۆتن"
+        label = "SELL / فرۆتن"
     else:
         emoji = "⏳"
-        text = "WAIT / چاڤەرێ بکە"
+        label = "WAIT / چاڤەرێ بکە"
 
     price_text = "N/A" if price is None else str(price)
 
     return (
         f"📊 {pair}\n\n"
-        f"سیگناڵ: {emoji} {text}\n"
+        f"سیگناڵ: {emoji} {label}\n"
         f"نرخ: {price_text}\n"
         f"Expiry: 5 Seconds\n"
         f"هۆکار: {reason}"
@@ -114,7 +148,7 @@ def format_signal(pair, signal, price, reason):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "جفتێ دڤێت هەلبژێرە بۆ سیگناڵێ ٥ چرکەیی:",
-        reply_markup=main_menu()
+        reply_markup=main_menu(),
     )
 
 
@@ -131,42 +165,37 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("جفت نەهاتە دیتن.")
             return
 
-        await query.message.reply_text("⏳ داتایێ Live دپشکنم...")
-
-        result = await asyncio.to_thread(get_live_signal, pair)
-        pair, signal, price, reason = result
+        signal, price, reason = get_signal(pair)
 
         await query.message.reply_text(
             format_signal(pair, signal, price, reason),
-            reply_markup=main_menu()
+            reply_markup=main_menu(),
         )
 
     elif data == "stats":
         await query.message.reply_text(
             "📊 ئامار\n"
             "سیگناڵان هێشتا نەهاتنە تاقیکرن.",
-            reply_markup=main_menu()
+            reply_markup=main_menu(),
         )
 
     elif data == "status":
         await query.message.reply_text(
-            "🤖 Bot: Running\n"
-            "📡 API: Live stream\n"
-            "📈 Pairs: 5\n"
-            "⏱️ Expiry: 5 Seconds",
-            reply_markup=main_menu()
+            f"🤖 Bot: Running\n"
+            f"📡 Stream: {stream_status}\n"
+            f"📈 Pairs: {len(SYMBOLS)}\n"
+            f"⏱ Expiry: 5 Seconds",
+            reply_markup=main_menu(),
         )
 
 
 def main():
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing")
+    if not BOT_TOKEN or not OTCHARTS_API_KEY:
+        raise RuntimeError("Missing BOT_TOKEN or OTCHARTS_API_KEY")
 
-    if not OTCHARTS_API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY missing")
+    threading.Thread(target=live_worker, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
-
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
 
