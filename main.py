@@ -20,7 +20,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 
 VENUE = "otc"
-EXPIRY_SECONDS = 15
+EXPIRY = 15
 
 SYMBOLS = {
     "EURUSD_otc": "EUR/USD",
@@ -33,7 +33,7 @@ SYMBOLS = {
 client = Client()
 
 prices = {
-    symbol: deque(maxlen=500)
+    symbol: deque(maxlen=1000)
     for symbol in SYMBOLS
 }
 
@@ -42,51 +42,86 @@ last_tick = {
     for symbol in SYMBOLS
 }
 
+lock = threading.Lock()
+
+
+# LIVE STREAM
 def live_worker():
     while True:
         try:
-            logging.info("Connecting to OTCharts live stream...")
+            logging.info("Connecting to OTCharts stream")
 
             for tick in client.stream(VENUE, list(SYMBOLS.keys())):
                 symbol = tick.symbol
 
-                if symbol not in prices:
+                if symbol not in SYMBOLS:
                     continue
 
-                prices[symbol].append(
-                    (time.time(), float(tick.price))
-                )
+                price = float(tick.price)
+                now = time.time()
 
-                last_tick[symbol] = time.time()
+                with lock:
+                    prices[symbol].append((now, price))
+                    last_tick[symbol] = now
 
         except Exception as e:
-            logging.error(f"Stream error: {e}")
+            logging.error(f"Live stream error: {e}")
             time.sleep(5)
 
+
+# EMA
+def ema(values, period):
+    if len(values) < period:
+        return None
+
+    multiplier = 2 / (period + 1)
+    result = values[0]
+
+    for value in values[1:]:
+        result = (value * multiplier) + (
+            result * (1 - multiplier)
+        )
+
+    return result
+
+
+# SMART SIGNAL
 def get_signal(symbol):
-    data = list(prices[symbol])
-
-    if len(data) < 10:
-        return "WAIT", "داتایێن زێدەتر پێدڤیە"
-
     now = time.time()
 
-    if now - last_tick[symbol] > 3:
-        return "WAIT", "داتایێن زەندە نەنوێن"
+    with lock:
+        data = list(prices[symbol])
+        last_time = last_tick[symbol]
+
+    if len(data) < 20:
+        return "WAIT", "داتایێن پێدڤی کێمن"
+
+    if now - last_time > 3:
+        return "WAIT", "داتایێن Live نوو نینن"
 
     recent = [
-        p for t, p in data
-        if now - t <= 15
+        price
+        for timestamp, price in data
+        if now - timestamp <= 30
     ]
 
-    if len(recent) < 8:
-        return "WAIT", "چاوەڕێی داتایێن نوێ بکە"
+    if len(recent) < 12:
+        return "WAIT", "چاوەڕێی داتایێن زێدەتر بکە"
 
-    start_price = recent[0]
-    current_price = recent[-1]
+    current = recent[-1]
 
-    move = current_price - start_price
+    # Short and medium trend
+    ema_fast = ema(recent[-10:], 5)
+    ema_slow = ema(recent[-20:], 10)
 
+    if ema_fast is None or ema_slow is None:
+        return "WAIT", "داتایێن پێدڤی کێمن"
+
+    # Recent momentum
+    short_move = recent[-1] - recent[-5]
+    medium_move = recent[-1] - recent[-10]
+
+    # Tick direction
     ups = 0
     downs = 0
 
@@ -98,21 +133,54 @@ def get_signal(symbol):
 
     total = ups + downs
 
-    if total < 5:
-        return "WAIT", "هێزا ئاراستەی بازارێ کێمە"
+    if total < 8:
+        return "WAIT", "جوڵەیا بازارێ کێمە"
 
     up_ratio = ups / total
     down_ratio = downs / total
 
-    if move > 0 and up_ratio >= 0.70:
-        return "BUY", "ئاراستەیا بلندبوونێ بەهێزە"
+    buy_score = 0
+    sell_score = 0
 
-    if move < 0 and down_ratio >= 0.70:
-        return "SELL", "ئاراستەیا نزمبوونێ بەهێزە"
+    # Trend
+    if ema_fast > ema_slow:
+        buy_score += 1
 
-    return "WAIT", "ئاراستە نەڕوونە"
+    if ema_fast < ema_slow:
+        sell_score += 1
 
-def main_menu():
+    # Momentum
+    if short_move > 0 and medium_move > 0:
+        buy_score += 1
+
+    if short_move < 0 and medium_move < 0:
+        sell_score += 1
+
+    # Tick confirmation
+    if up_ratio >= 0.55:
+        buy_score += 1
+
+    if down_ratio >= 0.55:
+        sell_score += 1
+
+    # Avoid flat market
+    movement = abs(medium_move)
+
+    if movement == 0:
+        return "WAIT", "بازار بێ جوڵەیە"
+
+    # Moderate filter
+    if buy_score >= 2 and buy_score > sell_score:
+        return "BUY", "هێزا بلندبوونێ پشتراست بوو"
+
+    if sell_score >= 2 and sell_score > buy_score:
+        return "SELL", "هێزا نزمبوونێ پشتراست بوو"
+
+    return "WAIT", "نیشانەکان هێشتا یەکگرتوو نینن"
+
+
+# MENU
+def menu():
     keyboard = [
         [
             InlineKeyboardButton("EUR/USD", callback_data="EURUSD_otc"),
@@ -133,12 +201,14 @@ def main_menu():
 
     return InlineKeyboardMarkup(keyboard)
 
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "📡 OTC SIGNAL BOT\n\n"
-        "جوتا دروست بکە و سیگناڵێ ١٥ چرکەیی وەرگرە:",
-        reply_markup=main_menu()
+        "🧠 SMART OTC SIGNAL BOT\n\n"
+        "جوتەکێ هەلبژێرە بۆ سیگناڵێ ١٥ چرکەیی:",
+        reply_markup=menu()
     )
+
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -147,17 +217,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     choice = query.data
 
     if choice == "status":
+        with lock:
+            fresh = sum(
+                1 for symbol in SYMBOLS
+                if time.time() - last_tick[symbol] <= 3
+            )
+
         await query.message.reply_text(
-            "Bot: Running\n"
-            "API: Connected if live ticks are fresh"
+            f"Bot: Running\n"
+            f"Live pairs: {fresh}/{len(SYMBOLS)}"
         )
         return
 
     if choice == "stats":
-        total = sum(len(v) for v in prices.values())
+        with lock:
+            total = sum(len(v) for v in prices.values())
 
         await query.message.reply_text(
-            f"Live ticks cached: {total}\n"
+            f"Cached live ticks: {total}\n"
             f"Pairs: {len(SYMBOLS)}"
         )
         return
@@ -167,7 +244,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     signal, reason = get_signal(choice)
 
-    data = list(prices[choice])
+    with lock:
+        data = list(prices[choice])
+
     price = data[-1][1] if data else "N/A"
 
     if signal == "BUY":
@@ -181,12 +260,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📊 {SYMBOLS[choice]}\n\n"
         f"Signal: {emoji} {signal}\n"
         f"Price: {price}\n"
-        f"Expiry: {EXPIRY_SECONDS} seconds\n"
-        f"Reason: {reason}\n\n"
-        f"⚠️ Signal is a prediction, not guaranteed profit."
+        f"Expiry: {EXPIRY} seconds\n"
+        f"Reason: {reason}\n"
     )
 
-    await query.message.reply_text(text, reply_markup=main_menu())
+    await query.message.reply_text(text, reply_markup=menu())
+
 
 def main():
     if not BOT_TOKEN:
@@ -205,9 +284,10 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
 
-    logging.info("Bot started")
+    logging.info("Smart bot starting")
 
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
