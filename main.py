@@ -132,7 +132,7 @@ def get_signal(symbol):
 
 def load_history():
     if not client:
-        logging.warning("API not configured; history skipped")
+        logging.warning("API not configured")
         return
 
     for symbol in SYMBOLS:
@@ -283,20 +283,49 @@ async def pairs(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    now = time.time()
+
     with lock:
-        active = sum(
-            1 for symbol in SYMBOLS
+        live_symbols = [
+            symbol for symbol in SYMBOLS
             if symbol in last_tick_time
-            and time.time() - last_tick_time[symbol] < 15
-        )
+            and now - last_tick_time[symbol] < 15
+            and symbol in live_prices
+        ]
 
-    api_status = "Configured" if client else "Not configured"
+        waiting_symbols = [
+            symbol for symbol in SYMBOLS
+            if symbol not in live_symbols
+        ]
 
-    await update.message.reply_text(
-        f"Bot: Running\n"
+    if not client:
+        api_status = "NOT CONFIGURED"
+    elif len(live_symbols) == len(SYMBOLS):
+        api_status = "LIVE"
+    elif len(live_symbols) > 0:
+        api_status = "PARTIAL"
+    else:
+        api_status = "NO LIVE DATA"
+
+    message = (
+        "🤖 BOT STATUS\n\n"
+        "Bot: Running\n"
         f"API: {api_status}\n"
-        f"Live pairs: {active}/{len(SYMBOLS)}"
+        f"Live pairs: {len(live_symbols)}/{len(SYMBOLS)}\n\n"
+        "LIVE PAIRS:\n"
     )
+
+    message += (
+        "\n".join(live_symbols)
+        if live_symbols
+        else "No live pairs"
+    )
+
+    if waiting_symbols:
+        message += "\n\nWAITING PAIRS:\n"
+        message += "\n".join(waiting_symbols)
+
+    await update.message.reply_text(message)
 
 
 async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -309,7 +338,7 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     win_rate = (wins / (wins + losses) * 100) if wins + losses else 0
 
     await update.message.reply_text(
-        "🧪 5s Signal Test Stats\n"
+        "5s Signal Test Stats\n"
         f"Total: {total}\n"
         f"WIN: {wins}\n"
         f"LOSS: {losses}\n"
