@@ -23,7 +23,6 @@ SYMBOLS = [
 EMA_FAST = 9
 EMA_SLOW = 21
 RSI_PERIOD = 14
-
 TEST_SECONDS = 5
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -52,7 +51,6 @@ current_candle_close = {}
 
 lock = threading.Lock()
 
-# 5-second test records
 pending_tests = []
 test_results = {
     "WIN": 0,
@@ -223,10 +221,12 @@ def test_worker():
                         result = "WIN" if final_price < entry else "LOSS"
 
                     test_results[result] += 1
+
                     finished.append(
                         f'{symbol} {direction}: {result} '
                         f'({entry} -> {final_price})'
                     )
+
                     pending_tests.remove(item)
 
         for message in finished:
@@ -273,11 +273,6 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Reason: {reason}"
         )
 
-    messages.append(
-        "\n🧪 تاقیکرنا ئەنجامێ: ٥ چرکە\n"
-        "ئەمە تاقیکرنە، نە سیگناڵێ قازانجێ دڵنیایی."
-    )
-
     await update.message.reply_text("\n\n".join(messages))
 
 
@@ -314,13 +309,12 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     win_rate = (wins / (wins + losses) * 100) if wins + losses else 0
 
     await update.message.reply_text(
-        "🧪 ٥s Signal Test Stats\n"
+        "🧪 5s Signal Test Stats\n"
         f"Total: {total}\n"
         f"WIN: {wins}\n"
         f"LOSS: {losses}\n"
         f"TIE: {ties}\n"
-        f"Win Rate: {win_rate:.1f}%\n\n"
-        "ئەم ئاماران تەنێ تاقیکرنە، قازانجێ Pocket Option نینن."
+        f"Win Rate: {win_rate:.1f}%"
     )
 
 
