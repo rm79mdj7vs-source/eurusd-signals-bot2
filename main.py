@@ -2,7 +2,6 @@
 import os
 import time
 import uuid
-import csv
 import logging
 import threading
 import sqlite3
@@ -10,20 +9,29 @@ from collections import deque
 from datetime import datetime
 
 from otcharts import Client
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup
+)
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    ContextTypes
+)
 
-# ================= SETTINGS =================
+# ============== SETTINGS ==============
 
 VENUE = "otc"
 
-SYMBOLS = [
-    "EURUSD_otc",
-    "GBPUSD_otc",
-    "USDJPY_otc",
-    "AUDUSD_otc",
-    "BTCUSD_otc"
-]
+SYMBOLS = {
+    "EUR/USD": "EURUSD_otc",
+    "GBP/USD": "GBPUSD_otc",
+    "USD/JPY": "USDJPY_otc",
+    "AUD/USD": "AUDUSD_otc",
+    "BTC/USD": "BTCUSD_otc"
+}
 
 EMA_FAST = 9
 EMA_SLOW = 21
@@ -32,13 +40,9 @@ TEST_SECONDS = 5
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_KEY = os.getenv("OTCHARTS_API_KEY")
-
 DB_PATH = os.getenv("SQLITE_PATH", "signals.db")
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s"
-)
+logging.basicConfig(level=logging.INFO)
 
 client = None
 
@@ -46,7 +50,7 @@ if API_KEY:
     os.environ["OTCHARTS_API_KEY"] = API_KEY
     client = Client()
 
-prices = {s: deque(maxlen=300) for s in SYMBOLS}
+prices = {s: deque(maxlen=300) for s in SYMBOLS.values()}
 live_prices = {}
 last_tick_time = {}
 current_minute = {}
@@ -56,39 +60,33 @@ pending_tests = []
 lock = threading.Lock()
 db_lock = threading.Lock()
 
-# ================= DATABASE =================
-
-def db():
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    return conn
+# ============== DATABASE ==============
 
 def init_db():
     with db_lock:
-        conn = db()
+        conn = sqlite3.connect(DB_PATH)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS signals (
-                id TEXT PRIMARY KEY,
-                created_at TEXT,
-                symbol TEXT,
-                direction TEXT,
-                entry_price REAL,
-                final_price REAL,
-                result TEXT,
-                status TEXT
-            )
+        CREATE TABLE IF NOT EXISTS signals (
+            id TEXT PRIMARY KEY,
+            created_at TEXT,
+            symbol TEXT,
+            direction TEXT,
+            entry REAL,
+            final REAL,
+            result TEXT,
+            status TEXT
+        )
         """)
         conn.commit()
         conn.close()
 
+
 def save_signal(signal_id, symbol, direction, entry):
     with db_lock:
-        conn = db()
+        conn = sqlite3.connect(DB_PATH)
         conn.execute("""
-            INSERT INTO signals
-            (id, created_at, symbol, direction,
-             entry_price, final_price, result, status)
-            VALUES (?, ?, ?, ?, ?, NULL, NULL, 'PENDING')
+        INSERT INTO signals
+        VALUES (?, ?, ?, ?, ?, NULL, NULL, 'PENDING')
         """, (
             signal_id,
             datetime.utcnow().isoformat(),
@@ -99,54 +97,43 @@ def save_signal(signal_id, symbol, direction, entry):
         conn.commit()
         conn.close()
 
-def update_signal(signal_id, final_price, result):
+
+def update_signal(signal_id, final, result):
     with db_lock:
-        conn = db()
+        conn = sqlite3.connect(DB_PATH)
         conn.execute("""
-            UPDATE signals
-            SET final_price=?, result=?, status='DONE'
-            WHERE id=?
-        """, (final_price, result, signal_id))
+        UPDATE signals
+        SET final=?, result=?, status='DONE'
+        WHERE id=?
+        """, (final, result, signal_id))
         conn.commit()
         conn.close()
 
+
 def get_stats():
     with db_lock:
-        conn = db()
+        conn = sqlite3.connect(DB_PATH)
         rows = conn.execute("""
-            SELECT symbol, result, COUNT(*) AS count
-            FROM signals
-            WHERE status='DONE'
-            GROUP BY symbol, result
+        SELECT symbol, result, COUNT(*)
+        FROM signals
+        WHERE status='DONE'
+        GROUP BY symbol, result
         """).fetchall()
         conn.close()
 
-    data = {
+    stats = {
         s: {"WIN": 0, "LOSS": 0, "TIE": 0}
         for s in SYMBOLS
     }
 
-    for row in rows:
-        if row["symbol"] in data and row["result"] in data[row["symbol"]]:
-            data[row["symbol"]][row["result"]] = row["count"]
+    for symbol, result, count in rows:
+        if symbol in stats and result in stats[symbol]:
+            stats[symbol][result] = count
 
-    return data
+    return stats
 
-def get_history(limit=15):
-    with db_lock:
-        conn = db()
-        rows = conn.execute("""
-            SELECT created_at, symbol, direction,
-                   entry_price, final_price, result
-            FROM signals
-            WHERE status='DONE'
-            ORDER BY created_at DESC
-            LIMIT ?
-        """, (limit,)).fetchall()
-        conn.close()
-    return rows
 
-# ================= INDICATORS =================
+# ============== INDICATORS ==============
 
 def ema(values, period):
     if len(values) < period:
@@ -159,6 +146,7 @@ def ema(values, period):
         result = value * multiplier + result * (1 - multiplier)
 
     return result
+
 
 def rsi(values, period=14):
     if len(values) <= period:
@@ -187,7 +175,8 @@ def rsi(values, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
-# ================= SIGNAL =================
+
+# ============== SIGNAL ==============
 
 def get_signal(symbol):
     with lock:
@@ -219,14 +208,15 @@ def get_signal(symbol):
 
     return "WAIT", price, "No clear signal"
 
-# ================= HISTORY =================
+
+# ============== HISTORY ==============
 
 def load_history():
     if not client:
         logging.error("API key missing")
         return
 
-    for symbol in SYMBOLS:
+    for symbol in SYMBOLS.values():
         try:
             candles = client.candles(
                 VENUE,
@@ -239,12 +229,13 @@ def load_history():
                 for candle in candles:
                     prices[symbol].append(float(candle["close"]))
 
-            logging.info("History loaded %s", symbol)
+            logging.info("History loaded: %s", symbol)
 
         except Exception as e:
             logging.error("History error %s: %s", symbol, e)
 
-# ================= STREAM =================
+
+# ============== LIVE STREAM ==============
 
 def stream_prices():
     if not client:
@@ -254,11 +245,11 @@ def stream_prices():
         try:
             logging.info("Connecting OTC stream")
 
-            for tick in client.stream(VENUE, SYMBOLS):
+            for tick in client.stream(VENUE, list(SYMBOLS.values())):
                 symbol = tick.get("symbol")
                 price = tick.get("price")
 
-                if symbol not in SYMBOLS or price is None:
+                if symbol not in prices or price is None:
                     continue
 
                 price = float(price)
@@ -285,14 +276,18 @@ def stream_prices():
             logging.error("Stream error: %s", e)
             time.sleep(15)
 
-# ================= RESULT TEST =================
+
+# ============== RESULT TEST ==============
 
 def test_worker():
     while True:
         now = time.time()
 
         with lock:
-            ready = [x for x in pending_tests if now >= x["finish_time"]]
+            ready = [
+                x for x in pending_tests
+                if now >= x["finish_time"]
+            ]
 
             for item in ready:
                 pending_tests.remove(item)
@@ -305,14 +300,20 @@ def test_worker():
                 result = "TIE"
 
             elif item["direction"] == "BUY":
-                result = "WIN" if final_price > item["entry"] else (
-                    "LOSS" if final_price < item["entry"] else "TIE"
-                )
+                if final_price > item["entry"]:
+                    result = "WIN"
+                elif final_price < item["entry"]:
+                    result = "LOSS"
+                else:
+                    result = "TIE"
 
             else:
-                result = "WIN" if final_price < item["entry"] else (
-                    "LOSS" if final_price > item["entry"] else "TIE"
-                )
+                if final_price < item["entry"]:
+                    result = "WIN"
+                elif final_price > item["entry"]:
+                    result = "LOSS"
+                else:
+                    result = "TIE"
 
             update_signal(item["id"], final_price, result)
 
@@ -325,33 +326,61 @@ def test_worker():
 
         time.sleep(0.5)
 
-# ================= TELEGRAM =================
+
+# ============== MENU ==============
+
+def main_menu():
+    keyboard = [
+        [
+            InlineKeyboardButton("EUR/USD", callback_data="pair_EUR/USD"),
+            InlineKeyboardButton("GBP/USD", callback_data="pair_GBP/USD")
+        ],
+        [
+            InlineKeyboardButton("USD/JPY", callback_data="pair_USD/JPY"),
+            InlineKeyboardButton("AUD/USD", callback_data="pair_AUD/USD")
+        ],
+        [
+            InlineKeyboardButton("BTC/USD", callback_data="pair_BTC/USD")
+        ],
+        [
+            InlineKeyboardButton("📊 Stats", callback_data="stats"),
+            InlineKeyboardButton("🔄 Status", callback_data="status")
+        ]
+    ]
+
+    return InlineKeyboardMarkup(keyboard)
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 OTC Bot چالاکە\n\n"
-        "/signal - سیگناڵ\n"
-        "/pairs - Pair\n"
-        "/status - دۆخ\n"
-        "/stats - ئامار\n"
-        "/history - سیگناڵێن دوماهیک"
+        "🤖 OTC Signal Bot\n\n"
+        "Pair ـێ دڤێت هەلبژێرە:",
+        reply_markup=main_menu()
     )
 
-async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    output = []
 
-    for symbol in SYMBOLS:
+# ============== BUTTON HANDLER ==============
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    data = query.data
+
+    if data.startswith("pair_"):
+        pair = data.replace("pair_", "", 1)
+        symbol = SYMBOLS.get(pair)
+
+        if not symbol:
+            await query.edit_message_text("Pair نینە.")
+            return
+
         direction, price, reason = get_signal(symbol)
-
-        output.append(
-            f"{symbol}\nSignal: {direction}\n"
-            f"Price: {price}\nReason: {reason}\n"
-        )
 
         if direction in ["BUY", "SELL"] and price is not None:
             signal_id = str(uuid.uuid4())
 
-            save_signal(signal_id, symbol, direction, price)
+            save_signal(signal_id, pair, direction, price)
 
             with lock:
                 pending_tests.append({
@@ -362,83 +391,92 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "finish_time": time.time() + TEST_SECONDS
                 })
 
-    await update.message.reply_text("\n".join(output))
-
-async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("\n".join(SYMBOLS))
-
-async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    live = 0
-
-    with lock:
-        for symbol in SYMBOLS:
-            tick = last_tick_time.get(symbol)
-            if tick and time.time() - tick <= 15:
-                live += 1
-
-    state = "LIVE" if live == len(SYMBOLS) else (
-        "PARTIAL" if live > 0 else "NO LIVE DATA"
-    )
-
-    await update.message.reply_text(
-        f"Bot: Running\nAPI: {state}\nLive pairs: {live}/{len(SYMBOLS)}"
-    )
-
-async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    data = get_stats()
-    output = ["📊 SIGNAL STATISTICS\n"]
-
-    total_win = 0
-    total_loss = 0
-    total_tie = 0
-
-    for symbol in SYMBOLS:
-        wins = data[symbol]["WIN"]
-        losses = data[symbol]["LOSS"]
-        ties = data[symbol]["TIE"]
-
-        count = wins + losses
-        rate = wins / count * 100 if count else 0
-
-        total_win += wins
-        total_loss += losses
-        total_tie += ties
-
-        output.append(
-            f"{symbol}\nWIN: {wins}\nLOSS: {losses}\n"
-            f"TIE: {ties}\nWin Rate: {rate:.2f}%\n"
+        await query.edit_message_text(
+            f"📊 {pair}\n\n"
+            f"Signal: {direction}\n"
+            f"Price: {price}\n"
+            f"Reason: {reason}\n\n"
+            "بۆ Pair ـێ دی دوگمەیا Menu دکەڤە.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ Menu", callback_data="menu")]
+            ])
         )
 
-    count = total_win + total_loss
-    rate = total_win / count * 100 if count else 0
+    elif data == "stats":
+        stats = get_stats()
+        output = ["📊 SIGNAL STATISTICS\n"]
 
-    output.append(
-        f"OVERALL\nWIN: {total_win}\nLOSS: {total_loss}\n"
-        f"TIE: {total_tie}\nWin Rate: {rate:.2f}%"
-    )
+        total_win = 0
+        total_loss = 0
+        total_tie = 0
 
-    await update.message.reply_text("\n".join(output))
+        for pair in SYMBOLS:
+            values = stats[pair]
+            wins = values["WIN"]
+            losses = values["LOSS"]
+            ties = values["TIE"]
 
-async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows = get_history()
+            total = wins + losses
+            rate = wins / total * 100 if total else 0
 
-    if not rows:
-        await update.message.reply_text("هیچ سیگناڵێ تۆمار نەبوویە.")
-        return
+            total_win += wins
+            total_loss += losses
+            total_tie += ties
 
-    output = ["📜 LAST SIGNALS\n"]
+            output.append(
+                f"{pair}\n"
+                f"WIN: {wins}\n"
+                f"LOSS: {losses}\n"
+                f"TIE: {ties}\n"
+                f"Win Rate: {rate:.2f}%\n"
+            )
 
-    for row in rows:
+        total = total_win + total_loss
+        rate = total_win / total * 100 if total else 0
+
         output.append(
-            f"{row['symbol']} {row['direction']}\n"
-            f"Entry: {row['entry_price']}\n"
-            f"Final: {row['final_price']}\n"
-            f"Result: {row['result']}\n"
+            f"OVERALL\nWIN: {total_win}\n"
+            f"LOSS: {total_loss}\n"
+            f"TIE: {total_tie}\n"
+            f"Win Rate: {rate:.2f}%"
         )
 
-    await update.message.reply_text("\n".join(output))
+        await query.edit_message_text(
+            "\n".join(output),
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ Menu", callback_data="menu")]
+            ])
+        )
 
-# ================= MAIN =================
+    elif data == "status":
+        live = 0
+
+        with lock:
+            for symbol in SYMBOLS.values():
+                tick = last_tick_time.get(symbol)
+
+                if tick and time.time() - tick <= 15:
+                    live += 1
+
+        state = "LIVE" if live == len(SYMBOLS) else (
+            "PARTIAL" if live > 0 else "NO LIVE DATA"
+        )
+
+        await query.edit_message_text(
+            f"Bot: Running\nAPI: {state}\nLive pairs: {live}/{len(SYMBOLS)}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ Menu", callback_data="menu")]
+            ])
+        )
+
+    elif data == "menu":
+        await query.edit_message_text(
+            "Pair ـێ دڤێت هەلبژێرە:",
+            reply_markup=main_menu()
+        )
+
+
+# ============== MAIN ==============
 
 def main():
     init_db()
@@ -451,20 +489,25 @@ def main():
 
     load_history()
 
-    threading.Thread(target=stream_prices, daemon=True).start()
-    threading.Thread(target=test_worker, daemon=True).start()
+    threading.Thread(
+        target=stream_prices,
+        daemon=True
+    ).start()
+
+    threading.Thread(
+        target=test_worker,
+        daemon=True
+    ).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("signal", signal_command))
-    app.add_handler(CommandHandler("pairs", pairs_command))
-    app.add_handler(CommandHandler("status", status_command))
-    app.add_handler(CommandHandler("stats", stats_command))
-    app.add_handler(CommandHandler("history", history_command))
+    app.add_handler(CallbackQueryHandler(button_handler))
 
     logging.info("OTC BOT STARTED")
+
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
