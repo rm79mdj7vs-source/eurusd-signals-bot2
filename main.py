@@ -9,17 +9,8 @@ from collections import deque
 from datetime import datetime
 
 from otcharts import Client
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup
-)
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    ContextTypes
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 # ============== SETTINGS ==============
 
@@ -122,8 +113,8 @@ def get_stats():
         conn.close()
 
     stats = {
-        s: {"WIN": 0, "LOSS": 0, "TIE": 0}
-        for s in SYMBOLS
+        pair: {"WIN": 0, "LOSS": 0, "TIE": 0}
+        for pair in SYMBOLS
     }
 
     for symbol, result, count in rows:
@@ -201,12 +192,12 @@ def get_signal(symbol):
         return "WAIT", price, "Indicators unavailable"
 
     if fast > slow and rsi_value > 50:
-        return "BUY", price, "Bullish"
+        return "BUY", price, "EMA + RSI bullish"
 
     if fast < slow and rsi_value < 50:
-        return "SELL", price, "Bearish"
+        return "SELL", price, "EMA + RSI bearish"
 
-    return "WAIT", price, "No clear signal"
+    return "WAIT", price, "No clear direction"
 
 
 # ============== HISTORY ==============
@@ -277,7 +268,7 @@ def stream_prices():
             time.sleep(15)
 
 
-# ============== RESULT TEST ==============
+# ============== 5 SECOND RESULT ==============
 
 def test_worker():
     while True:
@@ -353,7 +344,7 @@ def main_menu():
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 OTC Signal Bot\n\n"
+        "🤖 OTC SIGNAL BOT\n\n"
         "Pair ـێ دڤێت هەلبژێرە:",
         reply_markup=main_menu()
     )
@@ -391,12 +382,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "finish_time": time.time() + TEST_SECONDS
                 })
 
+        if direction == "BUY":
+            emoji = "🟢"
+        elif direction == "SELL":
+            emoji = "🔴"
+        else:
+            emoji = "⏳"
+
         await query.edit_message_text(
             f"📊 {pair}\n\n"
-            f"Signal: {direction}\n"
-            f"Price: {price}\n"
-            f"Reason: {reason}\n\n"
-            "بۆ Pair ـێ دی دوگمەیا Menu دکەڤە.",
+            f"سیگناڵ: {direction} {emoji}\n"
+            f"نرخ: {price}\n"
+            f"هۆکار: {reason}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("⬅️ Menu", callback_data="menu")]
             ])
@@ -424,11 +421,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             total_tie += ties
 
             output.append(
-                f"{pair}\n"
-                f"WIN: {wins}\n"
-                f"LOSS: {losses}\n"
-                f"TIE: {ties}\n"
-                f"Win Rate: {rate:.2f}%\n"
+                f"{pair}\nWIN: {wins}\nLOSS: {losses}\n"
+                f"TIE: {ties}\nWin Rate: {rate:.2f}%\n"
             )
 
         total = total_win + total_loss
@@ -436,8 +430,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         output.append(
             f"OVERALL\nWIN: {total_win}\n"
-            f"LOSS: {total_loss}\n"
-            f"TIE: {total_tie}\n"
+            f"LOSS: {total_loss}\nTIE: {total_tie}\n"
             f"Win Rate: {rate:.2f}%"
         )
 
@@ -489,22 +482,15 @@ def main():
 
     load_history()
 
-    threading.Thread(
-        target=stream_prices,
-        daemon=True
-    ).start()
-
-    threading.Thread(
-        target=test_worker,
-        daemon=True
-    ).start()
+    threading.Thread(target=stream_prices, daemon=True).start()
+    threading.Thread(target=test_worker, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
 
-    logging.info("OTC BOT STARTED")
+    logging.info("OTC SIGNAL BOT STARTED")
 
     app.run_polling()
 
