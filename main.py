@@ -1,3 +1,4 @@
+
 import os
 import logging
 import threading
@@ -6,11 +7,7 @@ from collections import deque
 
 from otcharts import Client
 from telegram import Update
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes
-)
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 # SETTINGS
 VENUE = "otc"
@@ -26,6 +23,8 @@ SYMBOLS = [
 EMA_FAST = 9
 EMA_SLOW = 21
 RSI_PERIOD = 14
+
+TEST_SECONDS = 5
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_KEY = os.getenv("OTCHARTS_API_KEY")
@@ -45,17 +44,21 @@ if API_KEY:
     except Exception as e:
         logging.error(f"API client error: {e}")
 
-prices = {
-    symbol: deque(maxlen=300)
-    for symbol in SYMBOLS
-}
-
+prices = {s: deque(maxlen=300) for s in SYMBOLS}
 live_prices = {}
 last_tick_time = {}
 current_minute = {}
 current_candle_close = {}
 
 lock = threading.Lock()
+
+# 5-second test records
+pending_tests = []
+test_results = {
+    "WIN": 0,
+    "LOSS": 0,
+    "TIE": 0
+}
 
 
 def ema(values, period):
@@ -66,10 +69,7 @@ def ema(values, period):
     multiplier = 2 / (period + 1)
 
     for price in values[period:]:
-        result = (
-            price * multiplier
-            + result * (1 - multiplier)
-        )
+        result = price * multiplier + result * (1 - multiplier)
 
     return result
 
@@ -102,7 +102,7 @@ def get_signal(symbol):
         live = live_prices.get(symbol)
         tick_time = last_tick_time.get(symbol)
 
-    if not API_KEY or client is None:
+    if not client:
         return "WAIT", "API چالاک نینە"
 
     if live is None or tick_time is None:
@@ -133,40 +133,29 @@ def get_signal(symbol):
 
 
 def load_history():
-    if client is None:
+    if not client:
         logging.warning("API not configured; history skipped")
         return
-
-    logging.info("Loading OTC candle history")
 
     for symbol in SYMBOLS:
         try:
             candles = client.candles(
-                VENUE,
-                symbol,
-                tf=60,
-                limit=100
+                VENUE, symbol, tf=60, limit=100
             )
 
-            loaded = []
-
-            for candle in candles:
-                loaded.append(float(candle.close))
+            loaded = [float(candle.close) for candle in candles]
 
             with lock:
                 prices[symbol].extend(loaded)
 
-            logging.info(
-                f"Loaded {len(loaded)} candles for {symbol}"
-            )
+            logging.info(f"Loaded {len(loaded)} candles for {symbol}")
 
         except Exception as e:
             logging.error(f"History error {symbol}: {e}")
 
 
 def stream_prices():
-    if client is None:
-        logging.warning("API stream disabled")
+    if not client:
         return
 
     while True:
@@ -209,13 +198,51 @@ def stream_prices():
             time.sleep(15)
 
 
+def test_worker():
+    while True:
+        now = time.time()
+        finished = []
+
+        with lock:
+            for item in pending_tests[:]:
+                if now >= item["finish_at"]:
+                    symbol = item["symbol"]
+                    final_price = live_prices.get(symbol)
+
+                    if final_price is None:
+                        continue
+
+                    entry = item["entry"]
+                    direction = item["direction"]
+
+                    if final_price == entry:
+                        result = "TIE"
+                    elif direction == "BUY":
+                        result = "WIN" if final_price > entry else "LOSS"
+                    else:
+                        result = "WIN" if final_price < entry else "LOSS"
+
+                    test_results[result] += 1
+                    finished.append(
+                        f'{symbol} {direction}: {result} '
+                        f'({entry} -> {final_price})'
+                    )
+                    pending_tests.remove(item)
+
+        for message in finished:
+            logging.info("5s TEST RESULT: " + message)
+
+        time.sleep(0.2)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🤖 OTC Signal Bot چالاکە\n"
         "سیگناڵ بۆ یارمەتییا تریدکرنێ.\n\n"
-        "بۆ سیگناڵ: /signal\n"
-        "بۆ جوتان: /pairs\n"
-        "بۆ دۆخێ بوت: /status"
+        "/signal - سیگناڵ\n"
+        "/pairs - جوتێن دراڤێ\n"
+        "/status - دۆخێ بوت\n"
+        "/stats - ئامارێن تاقیکرنێ"
     )
 
 
@@ -228,6 +255,15 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with lock:
             price = live_prices.get(symbol)
 
+            if action in ("BUY", "SELL") and price is not None:
+                pending_tests.append({
+                    "symbol": symbol,
+                    "direction": action,
+                    "entry": price,
+                    "start_at": time.time(),
+                    "finish_at": time.time() + TEST_SECONDS
+                })
+
         price_text = f"{price:.5f}" if price else "N/A"
 
         messages.append(
@@ -237,9 +273,12 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Reason: {reason}"
         )
 
-    await update.message.reply_text(
-        "\n\n".join(messages)
+    messages.append(
+        "\n🧪 تاقیکرنا ئەنجامێ: ٥ چرکە\n"
+        "ئەمە تاقیکرنە، نە سیگناڵێ قازانجێ دڵنیایی."
     )
+
+    await update.message.reply_text("\n\n".join(messages))
 
 
 async def pairs(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -249,8 +288,6 @@ async def pairs(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    api_status = "Connected" if client else "Not configured"
-
     with lock:
         active = sum(
             1 for symbol in SYMBOLS
@@ -258,10 +295,32 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
             and time.time() - last_tick_time[symbol] < 15
         )
 
+    api_status = "Configured" if client else "Not configured"
+
     await update.message.reply_text(
         f"Bot: Running\n"
         f"API: {api_status}\n"
         f"Live pairs: {active}/{len(SYMBOLS)}"
+    )
+
+
+async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with lock:
+        wins = test_results["WIN"]
+        losses = test_results["LOSS"]
+        ties = test_results["TIE"]
+        total = wins + losses + ties
+
+    win_rate = (wins / (wins + losses) * 100) if wins + losses else 0
+
+    await update.message.reply_text(
+        "🧪 ٥s Signal Test Stats\n"
+        f"Total: {total}\n"
+        f"WIN: {wins}\n"
+        f"LOSS: {losses}\n"
+        f"TIE: {ties}\n"
+        f"Win Rate: {win_rate:.1f}%\n\n"
+        "ئەم ئاماران تەنێ تاقیکرنە، قازانجێ Pocket Option نینن."
     )
 
 
@@ -277,15 +336,20 @@ def main():
             daemon=True
         ).start()
 
+        threading.Thread(
+            target=test_worker,
+            daemon=True
+        ).start()
+
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("signal", signal))
     app.add_handler(CommandHandler("pairs", pairs))
     app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("stats", stats))
 
     logging.info("OTC SIGNAL BOT STARTED")
-
     app.run_polling()
 
 
