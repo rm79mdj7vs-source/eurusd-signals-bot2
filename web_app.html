@@ -6,154 +6,313 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OTC Signal Pro</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+
 <style>
-*{box-sizing:border-box}
-body{
- margin:0;background:#071225;color:#fff;
- font-family:Arial,sans-serif;padding:22px;
+* {
+    box-sizing: border-box;
 }
-.container{max-width:430px;margin:auto}
-.header{text-align:center;margin:15px 0 30px}
-.header h1{color:#43baff;font-size:27px;margin:0}
-.header p{color:#8295b5;font-size:13px}
-.panel{
- background:#101f38;border:1px solid #203b5e;
- border-radius:18px;padding:20px;margin-bottom:18px;
+
+body {
+    margin: 0;
+    background: #071225;
+    color: white;
+    font-family: Arial, sans-serif;
+    padding: 22px;
 }
-.label{color:#8fa8c9;font-size:13px;margin-bottom:14px}
-.pairs{
- display:grid;grid-template-columns:1fr 1fr;gap:10px
+
+.container {
+    max-width: 430px;
+    margin: auto;
 }
-.pair{
- background:#172b48;color:#dceaff;
- border:1px solid #294565;border-radius:12px;
- padding:16px 5px;font-size:14px;font-weight:bold;
+
+.header {
+    text-align: center;
+    margin: 15px 0 30px;
 }
-.pair.active{
- background:#075a91;border-color:#42baff;
- color:white;box-shadow:0 0 14px #168bd955;
+
+.header h1 {
+    color: #43baff;
+    font-size: 27px;
+    margin: 0;
 }
-.info{display:flex;justify-content:space-between;
- color:#9bb0ce;font-size:13px;margin:16px 0}
-.analyze{
- width:100%;border:0;border-radius:13px;
- padding:17px;background:#168bd5;color:white;
- font-size:16px;font-weight:bold;margin-top:12px;
+
+.header p {
+    color: #8295b5;
+    font-size: 13px;
 }
-.analyze:disabled{opacity:.5}
-.result{
- min-height:115px;display:flex;align-items:center;
- justify-content:center;text-align:center;
- font-size:27px;font-weight:bold;
+
+.panel {
+    background: #101f38;
+    border: 1px solid #203b5e;
+    border-radius: 18px;
+    padding: 20px;
+    margin-bottom: 18px;
 }
-.buy{color:#23e69a}
-.sell{color:#ff6078}
-.wait{color:#a9bad2;font-size:16px}
-.footer{text-align:center;color:#657d9e;font-size:11px}
+
+.label {
+    color: #8fa8c9;
+    font-size: 13px;
+    margin-bottom: 14px;
+}
+
+.pairs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.pair {
+    background: #172b48;
+    color: #dceaff;
+    border: 1px solid #294565;
+    border-radius: 12px;
+    padding: 16px 5px;
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.pair.active {
+    background: #075a91;
+    border-color: #42baff;
+    color: white;
+    box-shadow: 0 0 14px #168bd955;
+}
+
+.info {
+    display: flex;
+    justify-content: space-between;
+    color: #9bb0ce;
+    font-size: 13px;
+    margin: 16px 0;
+}
+
+.analyze {
+    width: 100%;
+    border: 0;
+    border-radius: 13px;
+    padding: 17px;
+    background: #168bd5;
+    color: white;
+    font-size: 16px;
+    font-weight: bold;
+    margin-top: 12px;
+}
+
+.analyze:disabled {
+    opacity: .5;
+}
+
+.result {
+    min-height: 115px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-size: 27px;
+    font-weight: bold;
+}
+
+.buy {
+    color: #23e69a;
+}
+
+.sell {
+    color: #ff6078;
+}
+
+.wait {
+    color: #a9bad2;
+    font-size: 16px;
+}
+
+.status {
+    text-align: center;
+    color: #43baff;
+    font-size: 12px;
+    margin-top: 12px;
+}
+
+.footer {
+    text-align: center;
+    color: #657d9e;
+    font-size: 11px;
+}
 </style>
 </head>
+
 <body>
+
 <div class="container">
 
-<div class="header">
-<h1>OTC SIGNAL PRO</h1>
-<p>SMART SIGNAL ANALYSIS</p>
-</div>
+    <div class="header">
+        <h1>OTC SIGNAL PRO</h1>
+        <p>SMART SIGNAL ANALYSIS</p>
+    </div>
 
-<div class="panel">
-<div class="label">SELECT CURRENCY PAIR</div>
+    <div class="panel">
 
-<div class="pairs">
-<button class="pair active" data-pair="EUR/USD OTC">🇪🇺 EUR/USD</button>
-<button class="pair" data-pair="GBP/USD OTC">🇬🇧 GBP/USD</button>
-<button class="pair" data-pair="USD/JPY OTC">🇯🇵 USD/JPY</button>
-<button class="pair" data-pair="AUD/USD OTC">🇦🇺 AUD/USD</button>
-<button class="pair" data-pair="BTC/USD OTC">₿ BTC/USD</button>
-</div>
+        <div class="label">SELECT CURRENCY PAIR</div>
 
-<div class="info">
-<span>TIMEFRAME: M1</span>
-<span>EXPIRY: 30 SEC</span>
-</div>
+        <div class="pairs">
+            <button class="pair active" data-pair="EUR/USD OTC">🇪🇺 EUR/USD</button>
+            <button class="pair" data-pair="GBP/USD OTC">🇬🇧 GBP/USD</button>
+            <button class="pair" data-pair="USD/JPY OTC">🇯🇵 USD/JPY</button>
+            <button class="pair" data-pair="AUD/USD OTC">🇦🇺 AUD/USD</button>
+            <button class="pair" data-pair="BTC/USD OTC">₿ BTC/USD</button>
+        </div>
 
-<button class="analyze" id="analyze">↻ ANALYZE SIGNAL</button>
-</div>
+        <div class="info">
+            <span>TIMEFRAME: M1</span>
+            <span>EXPIRY: 30 SEC</span>
+        </div>
 
-<div class="panel">
-<div class="label">YOUR SIGNAL</div>
-<div class="result wait" id="result">SELECT A PAIR</div>
-</div>
+        <button class="analyze" id="analyze">
+            ▶ START ANALYSIS
+        </button>
 
-<div class="footer">OTC SIGNAL PRO</div>
+        <div class="status" id="status">
+            AUTO UPDATE: EVERY 10 SECONDS
+        </div>
+
+    </div>
+
+    <div class="panel">
+        <div class="label">YOUR SIGNAL</div>
+        <div class="result wait" id="result">
+            SELECT A PAIR
+        </div>
+    </div>
+
+    <div class="footer">
+        OTC SIGNAL PRO
+    </div>
+
 </div>
 
 <script>
 const tg = window.Telegram.WebApp;
+
 tg.ready();
 tg.expand();
 
 let selectedPair = "EUR/USD OTC";
+let autoStarted = false;
+let isAnalyzing = false;
+let refreshTimer = null;
 
 const result = document.getElementById("result");
 const analyze = document.getElementById("analyze");
+const statusText = document.getElementById("status");
+
+async function getSignal() {
+
+    if (isAnalyzing) return;
+
+    if (!tg.initData) {
+        result.textContent = "OPEN USING THE BOT BUTTON";
+        result.className = "result wait";
+        return;
+    }
+
+    isAnalyzing = true;
+    analyze.disabled = true;
+    analyze.textContent = "ANALYZING...";
+    statusText.textContent = "CHECKING MARKET DATA...";
+
+    try {
+
+        const response = await fetch("/api/signal", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                initData: tg.initData,
+                pair: selectedPair
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.error || "Request failed");
+        }
+
+        if (data.signal === "BUY") {
+            result.textContent = "BUY";
+            result.className = "result buy";
+        }
+
+        else if (data.signal === "SELL") {
+            result.textContent = "SELL";
+            result.className = "result sell";
+        }
+
+        else {
+            result.textContent = "NO SIGNAL";
+            result.className = "result wait";
+        }
+
+        statusText.textContent = "NEXT CHECK IN 10 SECONDS";
+
+    } catch (error) {
+
+        result.textContent = "ERROR - TRY AGAIN";
+        result.className = "result wait";
+        statusText.textContent = "CONNECTION ERROR";
+
+    } finally {
+
+        isAnalyzing = false;
+        analyze.disabled = false;
+        analyze.textContent = "↻ ANALYZE SIGNAL";
+
+    }
+}
+
+function startAutoAnalysis() {
+
+    if (autoStarted) return;
+
+    autoStarted = true;
+
+    getSignal();
+
+    refreshTimer = setInterval(() => {
+        getSignal();
+    }, 10000);
+
+    analyze.textContent = "↻ ANALYZE SIGNAL";
+}
 
 document.querySelectorAll(".pair").forEach(button => {
- button.addEventListener("click", () => {
-  document.querySelectorAll(".pair").forEach(b => b.classList.remove("active"));
-  button.classList.add("active");
-  selectedPair = button.dataset.pair;
-  result.textContent = "READY TO ANALYZE";
-  result.className = "result wait";
- });
+
+    button.addEventListener("click", () => {
+
+        document.querySelectorAll(".pair").forEach(b => {
+            b.classList.remove("active");
+        });
+
+        button.classList.add("active");
+
+        selectedPair = button.dataset.pair;
+
+        result.textContent = "READY TO ANALYZE";
+        result.className = "result wait";
+
+        if (autoStarted) {
+            getSignal();
+        }
+
+    });
+
 });
 
-analyze.addEventListener("click", async () => {
- if (!tg.initData) {
-  result.textContent = "OPEN USING THE BOT BUTTON";
-  result.className = "result wait";
-  return;
- }
-
- analyze.disabled = true;
- analyze.textContent = "ANALYZING...";
- result.textContent = "PLEASE WAIT...";
- result.className = "result wait";
-
- try {
-  const response = await fetch("/api/signal", {
-   method: "POST",
-   headers: {"Content-Type": "application/json"},
-   body: JSON.stringify({
-    initData: tg.initData,
-    pair: selectedPair
-   })
-  });
-
-  const data = await response.json();
-
-  if (!response.ok) {
-   throw new Error(data.error || "Request failed");
-  }
-
-  if (data.signal === "BUY") {
-   result.textContent = "BUY";
-   result.className = "result buy";
-  } else if (data.signal === "SELL") {
-   result.textContent = "SELL";
-   result.className = "result sell";
-  } else {
-   result.textContent = "NO SIGNAL";
-   result.className = "result wait";
-  }
-
- } catch (error) {
-  result.textContent = "ERROR - TRY AGAIN";
-  result.className = "result wait";
- } finally {
-  analyze.disabled = false;
-  analyze.textContent = "↻ ANALYZE SIGNAL";
- }
+analyze.addEventListener("click", () => {
+    startAutoAnalysis();
 });
+
 </script>
+
 </body>
 </html>
