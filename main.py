@@ -175,7 +175,7 @@ def analyze_pair(symbol):
     current_price = closes[-1]
 
     # Avoid using a very old candle as a live signal
-    candle_age = abs(time.time() - latest_time)
+     candle_age = abs(time.time() - (latest_time - 7200))
 
     if candle_age > 180:
         return {
