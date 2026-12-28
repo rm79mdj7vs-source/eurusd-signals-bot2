@@ -4,20 +4,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OTC Signal Pro</title>
+<title>OTC SIGNAL PRO V2</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <style>
-* {
-    box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
 body {
     margin: 0;
+    padding: 20px;
     background: #071225;
-    color: white;
+    color: #fff;
     font-family: Arial, sans-serif;
-    padding: 22px;
 }
 
 .container {
@@ -27,7 +25,7 @@ body {
 
 .header {
     text-align: center;
-    margin: 15px 0 30px;
+    margin: 15px 0 25px;
 }
 
 .header h1 {
@@ -38,7 +36,8 @@ body {
 
 .header p {
     color: #8295b5;
-    font-size: 13px;
+    font-size: 12px;
+    letter-spacing: 2px;
 }
 
 .panel {
@@ -82,7 +81,7 @@ body {
     display: flex;
     justify-content: space-between;
     color: #9bb0ce;
-    font-size: 13px;
+    font-size: 12px;
     margin: 16px 0;
 }
 
@@ -95,7 +94,6 @@ body {
     color: white;
     font-size: 16px;
     font-weight: bold;
-    margin-top: 12px;
 }
 
 .analyze:disabled {
@@ -103,33 +101,35 @@ body {
 }
 
 .result {
-    min-height: 115px;
+    min-height: 110px;
     display: flex;
     align-items: center;
     justify-content: center;
     text-align: center;
-    font-size: 27px;
+    font-size: 30px;
     font-weight: bold;
 }
 
-.buy {
-    color: #23e69a;
-}
-
-.sell {
-    color: #ff6078;
-}
+.buy { color: #23e69a; }
+.sell { color: #ff6078; }
 
 .wait {
     color: #a9bad2;
-    font-size: 16px;
+    font-size: 17px;
+}
+
+.details {
+    color: #8fa8c9;
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.8;
 }
 
 .status {
-    text-align: center;
     color: #43baff;
+    text-align: center;
     font-size: 12px;
-    margin-top: 12px;
+    margin-top: 15px;
 }
 
 .footer {
@@ -141,17 +141,15 @@ body {
 </head>
 
 <body>
-
 <div class="container">
 
     <div class="header">
-        <h1>OTC SIGNAL PRO</h1>
-        <p>SMART SIGNAL ANALYSIS</p>
+        <h1>OTC SIGNAL PRO V2</h1>
+        <p>SMART MARKET ANALYSIS</p>
     </div>
 
     <div class="panel">
-
-        <div class="label">SELECT CURRENCY PAIR</div>
+        <div class="label">SELECT OTC PAIR</div>
 
         <div class="pairs">
             <button class="pair active" data-pair="EUR/USD OTC">🇪🇺 EUR/USD</button>
@@ -167,24 +165,28 @@ body {
         </div>
 
         <button class="analyze" id="analyze">
-            ▶ START ANALYSIS
+            🔍 ANALYZE SIGNAL
         </button>
 
         <div class="status" id="status">
-            AUTO UPDATE: EVERY 10 SECONDS
+            READY TO ANALYZE
         </div>
-
     </div>
 
     <div class="panel">
-        <div class="label">YOUR SIGNAL</div>
+        <div class="label">SIGNAL RESULT</div>
+
         <div class="result wait" id="result">
-            SELECT A PAIR
+            SELECT PAIR
+        </div>
+
+        <div class="details" id="details">
+            Waiting for market analysis
         </div>
     </div>
 
     <div class="footer">
-        OTC SIGNAL PRO
+        OTC SIGNAL PRO V2
     </div>
 
 </div>
@@ -196,13 +198,29 @@ tg.ready();
 tg.expand();
 
 let selectedPair = "EUR/USD OTC";
-let autoStarted = false;
 let isAnalyzing = false;
-let refreshTimer = null;
 
 const result = document.getElementById("result");
+const details = document.getElementById("details");
 const analyze = document.getElementById("analyze");
 const statusText = document.getElementById("status");
+
+document.querySelectorAll(".pair").forEach(button => {
+    button.addEventListener("click", () => {
+
+        document.querySelectorAll(".pair").forEach(b => {
+            b.classList.remove("active");
+        });
+
+        button.classList.add("active");
+        selectedPair = button.dataset.pair;
+
+        result.textContent = "READY";
+        result.className = "result wait";
+        details.textContent = "Press ANALYZE SIGNAL";
+        statusText.textContent = "PAIR SELECTED";
+    });
+});
 
 async function getSignal() {
 
@@ -218,6 +236,8 @@ async function getSignal() {
     analyze.disabled = true;
     analyze.textContent = "ANALYZING...";
     statusText.textContent = "CHECKING MARKET DATA...";
+    result.textContent = "PLEASE WAIT";
+    result.className = "result wait";
 
     try {
 
@@ -242,76 +262,41 @@ async function getSignal() {
             result.textContent = "BUY";
             result.className = "result buy";
         }
-
         else if (data.signal === "SELL") {
             result.textContent = "SELL";
             result.className = "result sell";
         }
-
         else {
             result.textContent = "NO SIGNAL";
             result.className = "result wait";
         }
 
-        statusText.textContent = "NEXT CHECK IN 10 SECONDS";
+        details.textContent =
+            "Pair: " + selectedPair +
+            " | Price: " + (data.price ?? "N/A") +
+            " | RSI: " + (data.rsi ?? "N/A") +
+            " | Trend: " + (data.trend ?? "N/A");
+
+        statusText.textContent =
+            data.reason || "ANALYSIS COMPLETE";
 
     } catch (error) {
 
-        result.textContent = "ERROR - TRY AGAIN";
+        result.textContent = "ERROR";
         result.className = "result wait";
-        statusText.textContent = "CONNECTION ERROR";
+        details.textContent = error.message;
+        statusText.textContent = "CHECK API OR CONNECTION";
 
     } finally {
 
         isAnalyzing = false;
         analyze.disabled = false;
-        analyze.textContent = "↻ ANALYZE SIGNAL";
+        analyze.textContent = "🔍 ANALYZE SIGNAL";
 
     }
 }
 
-function startAutoAnalysis() {
-
-    if (autoStarted) return;
-
-    autoStarted = true;
-
-    getSignal();
-
-    refreshTimer = setInterval(() => {
-        getSignal();
-    }, 10000);
-
-    analyze.textContent = "↻ ANALYZE SIGNAL";
-}
-
-document.querySelectorAll(".pair").forEach(button => {
-
-    button.addEventListener("click", () => {
-
-        document.querySelectorAll(".pair").forEach(b => {
-            b.classList.remove("active");
-        });
-
-        button.classList.add("active");
-
-        selectedPair = button.dataset.pair;
-
-        result.textContent = "READY TO ANALYZE";
-        result.className = "result wait";
-
-        if (autoStarted) {
-            getSignal();
-        }
-
-    });
-
-});
-
-analyze.addEventListener("click", () => {
-    startAutoAnalysis();
-});
-
+analyze.addEventListener("click", getSignal);
 </script>
 
 </body>
