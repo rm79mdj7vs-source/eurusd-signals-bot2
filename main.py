@@ -1,22 +1,36 @@
 
 import os
 import time
-import logging
 import asyncio
+import logging
 
 from otcharts import Client
-from telegram.ext import Application, CommandHandler
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+)
 
-# SETTINGS
+# ========== SETTINGS ==========
+
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 
 VENUE = "otc"
-TIMEFRAME = 300
-EXPIRY = 5
-SCAN_SECONDS = 10
-COOLDOWN = 300
+
+# M1 = 60 seconds
+TIMEFRAME = 60
+
+# Expiry = 30 seconds
+EXPIRY = 30
+
+# Request candles once every 60 seconds
+SCAN_SECONDS = 60
+
+# Avoid repeated signals
+COOLDOWN_SECONDS = 180
 
 SYMBOLS = [
     "EURUSD_otc",
@@ -26,16 +40,22 @@ SYMBOLS = [
     "BTCUSD_otc",
 ]
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+)
+
 logger = logging.getLogger(__name__)
 
 client = Client()
 
-last_signal = {}
-last_candle = {}
+last_signal_time = {}
+last_candle_signal = {}
 
 
-def ema(values, period):
+# ========== EMA ==========
+
+def calculate_ema(values, period):
     alpha = 2 / (period + 1)
     result = values[0]
 
@@ -45,7 +65,10 @@ def ema(values, period):
     return result
 
 
-def analyze(symbol):
+# ========== ANALYSIS ==========
+
+def analyze_market(symbol):
+
     candles = client.candles(
         VENUE,
         symbol,
@@ -53,38 +76,34 @@ def analyze(symbol):
         limit=100,
     )
 
-    if len(candles) < 50:
+    if not candles or len(candles) < 60:
         return None
 
-    # Exclude the still-forming candle
+    # Use closed candles only
     bars = candles[:-1]
-    closes = [float(bar.close) for bar in bars]
 
-    fast = ema(closes[-30:], 9)
-    slow = ema(closes[-60:], 21)
+    closes = [float(c.close) for c in bars]
 
-    recent = closes[-5:]
-    previous = closes[-6]
+    fast = calculate_ema(closes[-30:], 9)
+    slow = calculate_ema(closes[-60:], 21)
 
-    momentum = recent[-1] - previous
+    price = closes[-1]
 
-    # Strong BUY filter
+    momentum = closes[-1] - closes[-4]
+
+    # BUY
     if (
         fast > slow
-        and recent[-1] > fast
+        and price > fast
         and momentum > 0
-        and all(recent[i] >= recent[i - 1]
-                for i in range(1, len(recent)))
     ):
         direction = "BUY"
 
-    # Strong SELL filter
+    # SELL
     elif (
         fast < slow
-        and recent[-1] < fast
+        and price < fast
         and momentum < 0
-        and all(recent[i] <= recent[i - 1]
-                for i in range(1, len(recent)))
     ):
         direction = "SELL"
 
@@ -93,82 +112,120 @@ def analyze(symbol):
 
     candle_time = bars[-1].time
 
-    if last_candle.get(symbol) == candle_time:
+    # No duplicate signal on same candle
+    if last_candle_signal.get(symbol) == candle_time:
         return None
 
-    last_candle[symbol] = candle_time
+    last_candle_signal[symbol] = candle_time
 
     return {
         "symbol": symbol,
         "direction": direction,
-        "price": recent[-1],
-        "time": candle_time,
+        "price": price,
+        "candle_time": candle_time,
     }
 
 
-async def start(update, context):
+# ========== TELEGRAM ==========
+
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
     await update.message.reply_text(
-        "Bot started. Strong BUY / SELL alerts enabled."
+        "Bot is running.\n"
+        "M1 | Expiry 30 seconds\n"
+        "Automatic BUY / SELL signals enabled."
     )
 
 
-async def scan(context):
+async def send_signal(context, signal):
+
+    symbol = signal["symbol"]
+
+    now = time.time()
+
+    if now - last_signal_time.get(symbol, 0) < COOLDOWN_SECONDS:
+        return
+
+    last_signal_time[symbol] = now
+
+    if signal["direction"] == "BUY":
+        action = "🟢 BUY بکە"
+    else:
+        action = "🔴 SELL بکە"
+
+    message = (
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🚨 OTC SIGNAL\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"💱 Pair: {symbol}\n"
+        f"📢 {action}\n"
+        f"💰 Price: {signal['price']}\n\n"
+        "📊 Timeframe: M1\n"
+        "⏳ Expiry: 30 Seconds\n"
+        "━━━━━━━━━━━━━━━━━━"
+    )
+
+    await context.bot.send_message(
+        chat_id=CHAT_ID,
+        text=message,
+    )
+
+
+# ========== SCAN ==========
+
+async def scan_market(context):
+
     for symbol in SYMBOLS:
+
         try:
             signal = await asyncio.to_thread(
-                analyze,
+                analyze_market,
                 symbol,
             )
 
-            if not signal:
-                continue
+            if signal:
+                logger.info(
+                    "%s SIGNAL: %s",
+                    symbol,
+                    signal["direction"],
+                )
 
-            now = time.time()
-
-            if now - last_signal.get(symbol, 0) < COOLDOWN:
-                continue
-
-            last_signal[symbol] = now
-
-            direction = signal["direction"]
-
-            if direction == "BUY":
-                action = "🟢 BUY بکە"
-            else:
-                action = "🔴 SELL بکە"
-
-            message = (
-                "━━━━━━━━━━━━━━━━━━\n"
-                "🚨 سیگناڵێ بەهێز\n"
-                "━━━━━━━━━━━━━━━━━━\n\n"
-                f"💱 Pair: {symbol}\n\n"
-                f"📢 {action}\n\n"
-                f"💰 Price: {signal['price']}\n"
-                "📊 Timeframe: M5\n"
-                "⏳ Expiry: 5 Seconds\n\n"
-                "━━━━━━━━━━━━━━━━━━"
-            )
-
-            await context.bot.send_message(
-                chat_id=CHAT_ID,
-                text=message,
-            )
+                await send_signal(context, signal)
 
         except Exception as error:
-            logger.error("%s: %s", symbol, error)
+            logger.error(
+                "Market error %s: %s",
+                symbol,
+                error,
+            )
 
+
+# ========== START ==========
 
 async def post_init(application):
+
     application.job_queue.run_repeating(
-        scan,
+        scan_market,
         interval=SCAN_SECONDS,
         first=10,
+        name="market_scan",
     )
+
+    logger.info("Automatic M1 signal scanner started")
 
 
 def main():
-    if not BOT_TOKEN or not CHAT_ID or not OTCHARTS_API_KEY:
-        raise RuntimeError("Missing Railway environment variables")
+
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN missing")
+
+    if not CHAT_ID:
+        raise RuntimeError("CHAT_ID missing")
+
+    if not OTCHARTS_API_KEY:
+        raise RuntimeError("OTCHARTS_API_KEY missing")
 
     app = (
         Application.builder()
@@ -178,6 +235,8 @@ def main():
     )
 
     app.add_handler(CommandHandler("start", start))
+
+    logger.info("Bot starting")
 
     app.run_polling()
 
