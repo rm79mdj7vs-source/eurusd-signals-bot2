@@ -19,23 +19,27 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_KEY = os.getenv("OTCHARTS_API_KEY")
 
 PAIRS = {
-    "EUR/USD OTC": "EURUSD_otc",
-    "GBP/USD OTC": "GBPUSD_otc",
-    "USD/JPY OTC": "USDJPY_otc",
-    "AUD/USD OTC": "AUDUSD_otc",
-    "BTC/USD OTC": "BTCUSD_otc",
+    "EUR/USD": "EURUSD_otc",
+    "GBP/USD": "GBPUSD_otc",
+    "USD/JPY": "USDJPY_otc",
+    "AUD/USD": "AUDUSD_otc",
+    "BTC/USD": "BTCUSD_otc",
 }
 
 
 def get_keyboard():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(
-                f"📊 {name}",
-                callback_data=f"PAIR:{name}"
-            )
-        ]
-        for name in PAIRS
+            InlineKeyboardButton("🇪🇺 EUR/USD", callback_data="EUR/USD"),
+            InlineKeyboardButton("🇬🇧 GBP/USD", callback_data="GBP/USD"),
+        ],
+        [
+            InlineKeyboardButton("🇺🇸 USD/JPY", callback_data="USD/JPY"),
+            InlineKeyboardButton("🇦🇺 AUD/USD", callback_data="AUD/USD"),
+        ],
+        [
+            InlineKeyboardButton("₿ BTC/USD", callback_data="BTC/USD"),
+        ],
     ])
 
 
@@ -57,8 +61,8 @@ def calculate_rsi(values, period=14):
 
     recent = changes[-period:]
 
-    gains = [max(change, 0) for change in recent]
-    losses = [abs(min(change, 0)) for change in recent]
+    gains = [max(x, 0) for x in recent]
+    losses = [abs(min(x, 0)) for x in recent]
 
     avg_gain = sum(gains) / period
     avg_loss = sum(losses) / period
@@ -111,7 +115,7 @@ async def start(
     context: ContextTypes.DEFAULT_TYPE
 ):
     await update.message.reply_text(
-        "جوتەکێ هەڵبژێرە:",
+        "📊 OTC SIGNAL\n\nجوتەکێ هەڵبژێرە:",
         reply_markup=get_keyboard()
     )
 
@@ -123,7 +127,7 @@ async def pair_selected(
     query = update.callback_query
     await query.answer()
 
-    pair_name = query.data.replace("PAIR:", "")
+    pair_name = query.data
     symbol = PAIRS.get(pair_name)
 
     if not symbol:
@@ -136,13 +140,13 @@ async def pair_selected(
         )
 
         if signal in ("BUY", "SELL"):
-            await query.message.reply_text(signal)
+            await query.message.edit_text(
+                signal,
+                reply_markup=get_keyboard()
+            )
 
     except Exception:
-        logger.exception(
-            "Signal analysis failed for %s",
-            pair_name
-        )
+        logger.exception("Signal error for %s", pair_name)
 
 
 def main():
@@ -159,11 +163,11 @@ def main():
     app.add_handler(
         CallbackQueryHandler(
             pair_selected,
-            pattern=r"^PAIR:"
+            pattern=r"^(EUR/USD|GBP/USD|USD/JPY|AUD/USD|BTC/USD)$"
         )
     )
 
-    logger.info("Bot started")
+    logger.info("OTC Signal Bot Started")
     app.run_polling()
 
 
