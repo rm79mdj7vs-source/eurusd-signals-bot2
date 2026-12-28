@@ -1,247 +1,185 @@
 
 import os
+import time
 import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    ContextTypes,
-)
+import asyncio
+
 from otcharts import Client
+from telegram.ext import Application, CommandHandler
 
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger(__name__)
-
+# SETTINGS
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 
-# Settings
 VENUE = "otc"
-TIMEFRAME = 60       # M1 = 60 seconds
-EXPIRY = 30         # 30 seconds
-EMA_FAST = 9
-EMA_SLOW = 21
-RSI_PERIOD = 14
+TIMEFRAME = 300
+EXPIRY = 5
+SCAN_SECONDS = 10
+COOLDOWN = 300
 
-PAIRS = {
-    "EURUSD_otc": "EUR/USD",
-    "GBPUSD_otc": "GBP/USD",
-    "USDJPY_otc": "USD/JPY",
-    "AUDUSD_otc": "AUD/USD",
-    "BTCUSD_otc": "BTC/USD",
-}
+SYMBOLS = [
+    "EURUSD_otc",
+    "GBPUSD_otc",
+    "USDJPY_otc",
+    "AUDUSD_otc",
+    "BTCUSD_otc",
+]
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 client = Client()
 
-stats = {
-    "BUY": 0,
-    "SELL": 0,
-    "WAIT": 0,
-}
+last_signal = {}
+last_candle = {}
 
 
 def ema(values, period):
-    multiplier = 2 / (period + 1)
+    alpha = 2 / (period + 1)
     result = values[0]
 
     for value in values[1:]:
-        result = value * multiplier + result * (1 - multiplier)
+        result = alpha * value + (1 - alpha) * result
 
     return result
 
 
-def calculate_rsi(values, period=14):
-    if len(values) < period + 1:
-        return 50.0
-
-    changes = [
-        values[i] - values[i - 1]
-        for i in range(len(values) - period, len(values))
-    ]
-
-    gains = [max(change, 0) for change in changes]
-    losses = [max(-change, 0) for change in changes]
-
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-
-    if avg_loss == 0:
-        return 100.0
-
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
-
-
 def analyze(symbol):
-    bars = client.candles(
+    candles = client.candles(
         VENUE,
         symbol,
         tf=TIMEFRAME,
-        limit=100
+        limit=100,
     )
 
-    if len(bars) < 30:
-        return "WAIT", None, "داتای کافی نینە"
+    if len(candles) < 50:
+        return None
 
-    # Ignore the latest candle because it may still be forming
-    closed_bars = bars[:-1]
-    closes = [float(bar.close) for bar in closed_bars]
+    # Exclude the still-forming candle
+    bars = candles[:-1]
+    closes = [float(bar.close) for bar in bars]
 
-    current_price = float(bars[-1].close)
+    fast = ema(closes[-30:], 9)
+    slow = ema(closes[-60:], 21)
 
-    fast = ema(closes[-EMA_FAST:], EMA_FAST)
-    slow = ema(closes[-EMA_SLOW:], EMA_SLOW)
-    rsi_value = calculate_rsi(closes, RSI_PERIOD)
+    recent = closes[-5:]
+    previous = closes[-6]
 
-    last_close = closes[-1]
-    previous_close = closes[-2]
+    momentum = recent[-1] - previous
 
-    bullish = (
+    # Strong BUY filter
+    if (
         fast > slow
-        and last_close > fast
-        and last_close > previous_close
-    )
+        and recent[-1] > fast
+        and momentum > 0
+        and all(recent[i] >= recent[i - 1]
+                for i in range(1, len(recent)))
+    ):
+        direction = "BUY"
 
-    bearish = (
+    # Strong SELL filter
+    elif (
         fast < slow
-        and last_close < fast
-        and last_close < previous_close
-    )
+        and recent[-1] < fast
+        and momentum < 0
+        and all(recent[i] <= recent[i - 1]
+                for i in range(1, len(recent)))
+    ):
+        direction = "SELL"
 
-    # Strong signal filters
-    if bullish and 52 <= rsi_value <= 68:
-        return "BUY", current_price, f"Trend صعودی | RSI {rsi_value:.1f}"
+    else:
+        return None
 
-    if bearish and 32 <= rsi_value <= 48:
-        return "SELL", current_price, f"Trend نزولی | RSI {rsi_value:.1f}"
+    candle_time = bars[-1].time
 
-    return "WAIT", current_price, f"سیگناڵێ Strong نینە | RSI {rsi_value:.1f}"
+    if last_candle.get(symbol) == candle_time:
+        return None
 
+    last_candle[symbol] = candle_time
 
-def menu():
-    keyboard = [
-        [
-            InlineKeyboardButton("EUR/USD", callback_data="EURUSD_otc"),
-            InlineKeyboardButton("GBP/USD", callback_data="GBPUSD_otc"),
-        ],
-        [
-            InlineKeyboardButton("USD/JPY", callback_data="USDJPY_otc"),
-            InlineKeyboardButton("AUD/USD", callback_data="AUDUSD_otc"),
-        ],
-        [
-            InlineKeyboardButton("BTC/USD", callback_data="BTCUSD_otc"),
-        ],
-        [
-            InlineKeyboardButton("📊 Stats", callback_data="stats"),
-            InlineKeyboardButton("🟢 Status", callback_data="status"),
-        ],
-    ]
-    return InlineKeyboardMarkup(keyboard)
+    return {
+        "symbol": symbol,
+        "direction": direction,
+        "price": recent[-1],
+        "time": candle_time,
+    }
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start(update, context):
     await update.message.reply_text(
-        "🤖 OTC STRONG SIGNAL BOT\n\n"
-        "⏱ Timeframe: M1\n"
-        "⌛ Expiry: 30 Seconds\n"
-        "📡 OTC Market Data\n\n"
-        "جوتا هەلبژێرە:",
-        reply_markup=menu(),
+        "Bot started. Strong BUY / SELL alerts enabled."
     )
 
 
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
+async def scan(context):
+    for symbol in SYMBOLS:
+        try:
+            signal = await asyncio.to_thread(
+                analyze,
+                symbol,
+            )
 
-    data = query.data
+            if not signal:
+                continue
 
-    if data == "stats":
-        await query.edit_message_text(
-            "📊 SIGNAL STATS\n\n"
-            f"🟢 BUY: {stats['BUY']}\n"
-            f"🔴 SELL: {stats['SELL']}\n"
-            f"⏳ WAIT: {stats['WAIT']}\n\n"
-            "ئەم ژمارانە سیگناڵان دژمێرن، نە قازانج.",
-            reply_markup=menu(),
-        )
-        return
+            now = time.time()
 
-    if data == "status":
-        await query.edit_message_text(
-            "🟢 BOT STATUS\n\n"
-            "Bot: Running\n"
-            "API: OTCharts\n"
-            "Market: OTC\n"
-            "Timeframe: M1\n"
-            "Expiry: 30 sec\n"
-            "Strategy: Strong Signal",
-            reply_markup=menu(),
-        )
-        return
+            if now - last_signal.get(symbol, 0) < COOLDOWN:
+                continue
 
-    if data not in PAIRS:
-        return
+            last_signal[symbol] = now
 
-    pair = PAIRS[data]
+            direction = signal["direction"]
 
-    await query.edit_message_text(
-        f"⏳ شیکارکرنا {pair} ...\n"
-        "M1 داتای بازار دێ هێنە."
+            if direction == "BUY":
+                action = "🟢 BUY بکە"
+            else:
+                action = "🔴 SELL بکە"
+
+            message = (
+                "━━━━━━━━━━━━━━━━━━\n"
+                "🚨 سیگناڵێ بەهێز\n"
+                "━━━━━━━━━━━━━━━━━━\n\n"
+                f"💱 Pair: {symbol}\n\n"
+                f"📢 {action}\n\n"
+                f"💰 Price: {signal['price']}\n"
+                "📊 Timeframe: M5\n"
+                "⏳ Expiry: 5 Seconds\n\n"
+                "━━━━━━━━━━━━━━━━━━"
+            )
+
+            await context.bot.send_message(
+                chat_id=CHAT_ID,
+                text=message,
+            )
+
+        except Exception as error:
+            logger.error("%s: %s", symbol, error)
+
+
+async def post_init(application):
+    application.job_queue.run_repeating(
+        scan,
+        interval=SCAN_SECONDS,
+        first=10,
     )
-
-    try:
-        signal, price, reason = analyze(data)
-        stats[signal] += 1
-
-        if signal == "BUY":
-            icon = "🟢"
-            action = "کڕین"
-        elif signal == "SELL":
-            icon = "🔴"
-            action = "فرۆتن"
-        else:
-            icon = "⏳"
-            action = "چاڤەرێکرن"
-
-        message = (
-            f"📊 {pair} OTC\n\n"
-            f"{icon} Signal: {signal}\n"
-            f"📍 Action: {action}\n"
-            f"💰 Price: {price if price is not None else 'N/A'}\n\n"
-            f"⏱ Timeframe: M1\n"
-            f"⌛ Expiry: {EXPIRY} sec\n\n"
-            f"🧠 Reason: {reason}"
-        )
-
-        await query.edit_message_text(
-            message,
-            reply_markup=menu(),
-        )
-
-    except Exception:
-        log.exception("Signal API error")
-        await query.edit_message_text(
-            "⚠️ API Error\n\n"
-            "داتای بازار نەهاتە. API Key و Symbol چێک بکە.",
-            reply_markup=menu(),
-        )
 
 
 def main():
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing")
+    if not BOT_TOKEN or not CHAT_ID or not OTCHARTS_API_KEY:
+        raise RuntimeError("Missing Railway environment variables")
 
-    if not OTCHARTS_API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY is missing")
-
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .post_init(post_init)
+        .build()
+    )
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(button_handler))
 
-    app.run_polling(drop_pending_updates=True)
+    app.run_polling()
 
 
 if __name__ == "__main__":
