@@ -9,19 +9,8 @@ from urllib.parse import parse_qsl
 from flask import Flask, request, jsonify, send_from_directory
 from otcharts import Client
 
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    WebAppInfo,
-)
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes,
-)
-
-# ================= SETTINGS =================
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -31,10 +20,6 @@ API_KEY = os.getenv("OTCHARTS_API_KEY")
 WEBAPP_URL = os.getenv("WEBAPP_URL")
 PORT = int(os.getenv("PORT", "8080"))
 
-VENUE = "otc"
-TIMEFRAME = 60
-EXPIRY = 30
-
 PAIRS = {
     "EURUSD_otc": "EUR/USD OTC",
     "GBPUSD_otc": "GBP/USD OTC",
@@ -43,11 +28,17 @@ PAIRS = {
     "BTCUSD_otc": "BTC/USD OTC",
 }
 
+PAIR_ALIASES = {
+    "EUR/USD OTC": "EURUSD_otc",
+    "GBP/USD OTC": "GBPUSD_otc",
+    "USD/JPY OTC": "USDJPY_otc",
+    "AUD/USD OTC": "AUDUSD_otc",
+    "BTC/USD OTC": "BTCUSD_otc",
+}
+
 app = Flask(__name__)
 client = Client()
 
-
-# ================= WEB APP =================
 
 @app.route("/")
 def home():
@@ -56,13 +47,8 @@ def home():
 
 @app.route("/health")
 def health():
-    return jsonify({
-        "status": "running",
-        "api_key": bool(API_KEY),
-    })
+    return jsonify({"status": "running"})
 
-
-# ================= TELEGRAM DATA CHECK =================
 
 def verify_telegram_data(init_data):
     if not BOT_TOKEN or not init_data:
@@ -80,7 +66,7 @@ def verify_telegram_data(init_data):
         if time.time() - auth_date > 86400:
             return False
 
-        data_check_string = "\n".join(
+        check_string = "\n".join(
             f"{key}={value}"
             for key, value in sorted(data.items())
         )
@@ -93,7 +79,7 @@ def verify_telegram_data(init_data):
 
         calculated_hash = hmac.new(
             secret_key,
-            data_check_string.encode(),
+            check_string.encode(),
             hashlib.sha256,
         ).hexdigest()
 
@@ -103,11 +89,9 @@ def verify_telegram_data(init_data):
         )
 
     except Exception:
-        logger.exception("Telegram validation error")
+        logger.exception("Telegram validation failed")
         return False
 
-
-# ================= INDICATORS =================
 
 def ema(values, period):
     if len(values) < period:
@@ -117,9 +101,7 @@ def ema(values, period):
     result = sum(values[:period]) / period
 
     for value in values[period:]:
-        result = (value * multiplier) + (
-            result * (1 - multiplier)
-        )
+        result = value * multiplier + result * (1 - multiplier)
 
     return result
 
@@ -128,14 +110,13 @@ def rsi(values, period=14):
     if len(values) <= period:
         return None
 
-    gains = []
-    losses = []
+    changes = [
+        values[i] - values[i - 1]
+        for i in range(1, len(values))
+    ]
 
-    for i in range(1, len(values)):
-        change = values[i] - values[i - 1]
-
-        gains.append(max(change, 0))
-        losses.append(abs(min(change, 0)))
+    gains = [max(x, 0) for x in changes]
+    losses = [abs(min(x, 0)) for x in changes]
 
     avg_gain = sum(gains[:period]) / period
     avg_loss = sum(losses[:period]) / period
@@ -153,56 +134,22 @@ def rsi(values, period=14):
         return 100
 
     rs = avg_gain / avg_loss
+    return 100 - 100 / (1 + rs)
 
-    return 100 - (100 / (1 + rs))
 
-
-# ================= CANDLE DATA =================
-
-def get_value(bar, name):
+def get_field(bar, field):
     if isinstance(bar, dict):
-        return bar.get(name)
+        return bar.get(field)
 
-    return getattr(bar, name, None)
+    return getattr(bar, field, None)
 
-
-def get_timestamp(value):
-    if value is None:
-        return None
-
-    if hasattr(value, "timestamp"):
-        return value.timestamp()
-
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        pass
-
-    try:
-        from datetime import datetime
-
-        return datetime.fromisoformat(
-            str(value).replace("Z", "+00:00")
-        ).timestamp()
-
-    except Exception:
-        return None
-
-
-# ================= SIGNAL ANALYSIS =================
 
 def analyze_pair(symbol):
-    if not API_KEY:
-        return {
-            "signal": "ERROR",
-            "reason": "OTCHARTS_API_KEY is missing",
-        }
-
     try:
         bars = client.candles(
-            VENUE,
+            "otc",
             symbol,
-            tf=TIMEFRAME,
+            tf=60,
             limit=100,
         )
 
@@ -212,17 +159,10 @@ def analyze_pair(symbol):
                 "reason": "Not enough candle data",
             }
 
-        bars = sorted(
-            bars,
-            key=lambda bar: get_timestamp(
-                get_value(bar, "time")
-            ) or 0,
-        )
-
         closes = []
 
         for bar in bars:
-            close = get_value(bar, "close")
+            close = get_field(bar, "close")
 
             if close is not None:
                 closes.append(float(close))
@@ -235,12 +175,12 @@ def analyze_pair(symbol):
 
         price = closes[-1]
 
-        ema9 = ema(closes, 9)
-        ema21 = ema(closes, 21)
-        ema50 = ema(closes, 50)
-        rsi14 = rsi(closes, 14)
+        e9 = ema(closes, 9)
+        e21 = ema(closes, 21)
+        e50 = ema(closes, 50)
+        r = rsi(closes)
 
-        if None in (ema9, ema21, ema50, rsi14):
+        if None in (e9, e21, e50, r):
             return {
                 "signal": "NO SIGNAL",
                 "reason": "Indicators unavailable",
@@ -249,125 +189,89 @@ def analyze_pair(symbol):
         bullish = 0
         bearish = 0
 
-        if ema9 > ema21:
-            bullish += 1
-        else:
-            bearish += 1
+        bullish += int(e9 > e21)
+        bearish += int(e9 < e21)
 
-        if ema21 > ema50:
-            bullish += 1
-        else:
-            bearish += 1
+        bullish += int(e21 > e50)
+        bearish += int(e21 < e50)
 
-        if price > ema9:
-            bullish += 1
-        else:
-            bearish += 1
+        bullish += int(price > e9)
+        bearish += int(price < e9)
 
-        if rsi14 > 50:
-            bullish += 1
-        else:
-            bearish += 1
+        bullish += int(r > 50)
+        bearish += int(r < 50)
 
-        if rsi14 > 70 or rsi14 < 30:
+        if r >= 70 or r <= 30:
             signal = "NO SIGNAL"
-            reason = "RSI extreme - wait"
+            reason = "RSI extreme"
         elif bullish >= 4:
             signal = "BUY"
-            reason = "Bullish trend confirmation"
+            reason = "Bullish trend"
         elif bearish >= 4:
             signal = "SELL"
-            reason = "Bearish trend confirmation"
+            reason = "Bearish trend"
         else:
             signal = "NO SIGNAL"
-            reason = "Market direction unclear"
+            reason = "Market unclear"
 
         return {
             "signal": signal,
             "price": round(price, 5),
-            "rsi": round(rsi14, 2),
-            "trend": (
-                "BULLISH"
-                if bullish > bearish
-                else "BEARISH"
-                if bearish > bullish
-                else "NEUTRAL"
-            ),
+            "rsi": round(r, 2),
+            "trend": "BULLISH" if bullish > bearish else "BEARISH",
             "reason": reason,
             "timeframe": "M1",
-            "expiry": EXPIRY,
+            "expiry": 30,
         }
 
     except Exception as error:
-        logger.exception("OTCharts analysis failed")
-
+        logger.exception("OTCharts error")
         return {
             "signal": "ERROR",
             "reason": str(error),
         }
 
 
-# ================= API =================
-
 @app.route("/api/signal", methods=["POST"])
 def get_signal():
-    try:
-        data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True) or {}
 
-        init_data = data.get("initData", "")
-        pair = data.get("pair", "")
+    init_data = data.get("initData", "")
+    pair = data.get("pair", "")
 
-        if not verify_telegram_data(init_data):
-            return jsonify({
-                "signal": "ERROR",
-                "reason": "Telegram validation failed",
-            }), 401
-
-        if pair not in PAIRS:
-            return jsonify({
-                "signal": "ERROR",
-                "reason": "Invalid pair",
-            }), 400
-
-        result = analyze_pair(pair)
-
-        return jsonify(result)
-
-    except Exception:
-        logger.exception("Signal API failed")
-
+    if not verify_telegram_data(init_data):
         return jsonify({
             "signal": "ERROR",
-            "reason": "Internal server error",
-        }), 500
+            "reason": "Telegram validation failed",
+        }), 401
+
+    pair = PAIR_ALIASES.get(pair, pair)
+
+    if pair not in PAIRS:
+        return jsonify({
+            "signal": "ERROR",
+            "reason": "Invalid pair: " + str(pair),
+        }), 400
+
+    return jsonify(analyze_pair(pair))
 
 
-# ================= TELEGRAM BOT =================
-
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                "📊 Open Signal App",
-                web_app=WebAppInfo(url=WEBAPP_URL),
-            )
-        ]
-    ]
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [[
+        InlineKeyboardButton(
+            "📊 Open Signal App",
+            web_app=WebAppInfo(url=WEBAPP_URL),
+        )
+    ]]
 
     await update.message.reply_text(
         "🚀 OTC SIGNAL BOT\n\n"
-        "📈 Timeframe: M1\n"
-        "⏱ Expiry: 30 Seconds\n"
-        "💹 Select pair inside the app\n\n"
-        "Press the button below:",
+        "Timeframe: M1\n"
+        "Expiry: 30 Seconds\n\n"
+        "Press below to open the app.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
-
-# ================= START SERVER =================
 
 def run_flask():
     app.run(
@@ -379,14 +283,8 @@ def run_flask():
 
 
 def main():
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing")
-
-    if not API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY is missing")
-
-    if not WEBAPP_URL:
-        raise RuntimeError("WEBAPP_URL is missing")
+    if not BOT_TOKEN or not API_KEY or not WEBAPP_URL:
+        raise RuntimeError("Missing Railway environment variables")
 
     threading.Thread(
         target=run_flask,
@@ -394,11 +292,9 @@ def main():
     ).start()
 
     bot = Application.builder().token(BOT_TOKEN).build()
-
     bot.add_handler(CommandHandler("start", start))
 
-    logger.info("Bot starting...")
-
+    logger.info("Bot starting")
     bot.run_polling()
 
 
