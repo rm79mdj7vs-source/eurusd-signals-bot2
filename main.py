@@ -1,19 +1,13 @@
 
 import os
 import time
-import asyncio
 import threading
 import logging
 from collections import deque
 
 from otcharts import Client
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    ContextTypes,
-)
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 logging.basicConfig(level=logging.INFO)
 
@@ -33,19 +27,19 @@ SYMBOLS = {
 
 client = Client()
 
-prices = {s: deque(maxlen=1000) for s in SYMBOLS}
+prices = {s: deque(maxlen=1500) for s in SYMBOLS}
 last_tick = {s: 0 for s in SYMBOLS}
 
 lock = threading.Lock()
 
 stats = {
-    "total": 0,
     "wins": 0,
     "losses": 0,
     "draws": 0,
     "buy": 0,
     "sell": 0,
     "wait": 0,
+    "total": 0,
 }
 
 
@@ -53,7 +47,7 @@ stats = {
 def live_worker():
     while True:
         try:
-            logging.info("Connecting to OTCharts stream")
+            logging.info("Connecting OTCharts stream")
 
             for tick in client.stream(VENUE, list(SYMBOLS.keys())):
                 symbol = tick.symbol
@@ -78,8 +72,8 @@ def ema(values, period):
     if len(values) < period:
         return None
 
-    multiplier = 2 / (period + 1)
     result = values[0]
+    multiplier = 2 / (period + 1)
 
     for value in values[1:]:
         result = value * multiplier + result * (1 - multiplier)
@@ -87,7 +81,27 @@ def ema(values, period):
     return result
 
 
-# SIGNAL ENGINE
+# RSI
+def rsi(values, period=7):
+    if len(values) < period + 1:
+        return None
+
+    changes = [
+        values[i] - values[i - 1]
+        for i in range(1, len(values))
+    ]
+
+    gains = sum(max(x, 0) for x in changes[-period:]) / period
+    losses = sum(max(-x, 0) for x in changes[-period:]) / period
+
+    if losses == 0:
+        return 100
+
+    rs = gains / losses
+    return 100 - (100 / (1 + rs))
+
+
+# STRONG SIGNAL ENGINE
 def get_signal(symbol):
     now = time.time()
 
@@ -95,28 +109,32 @@ def get_signal(symbol):
         data = list(prices[symbol])
         last_time = last_tick[symbol]
 
-    if len(data) < 20:
-        return "WAIT", "داتایێن پێدڤی کێمن"
+    if len(data) < 30:
+        return "WAIT", "داتایێن پێدڤی کێمن", 0
 
     if now - last_time > 3:
-        return "WAIT", "داتایێن Live نوو نینن"
+        return "WAIT", "داتایێن Live نوو نینن", 0
 
     recent = [
-        price for timestamp, price in data
-        if now - timestamp <= 30
+        p for t, p in data
+        if now - t <= 30
     ]
 
-    if len(recent) < 12:
-        return "WAIT", "چاوەڕێی داتایێن زێدەتر بکە"
+    if len(recent) < 20:
+        return "WAIT", "بازار هێشتا دپشکنینێ دایە", 0
 
-    fast = ema(recent[-10:], 5)
-    slow = ema(recent[-20:], 10)
+    current = recent[-1]
 
-    if fast is None or slow is None:
-        return "WAIT", "داتایێن کێمن"
+    fast = ema(recent[-15:], 5)
+    slow = ema(recent[-30:], 10)
 
-    short_move = recent[-1] - recent[-5]
-    medium_move = recent[-1] - recent[-10]
+    momentum_short = recent[-1] - recent[-5]
+    momentum_medium = recent[-1] - recent[-10]
+
+    strength = rsi(recent[-15:], 7)
+
+    if fast is None or slow is None or strength is None:
+        return "WAIT", "داتایێن پێدڤی کێمن", 0
 
     ups = 0
     downs = 0
@@ -129,8 +147,8 @@ def get_signal(symbol):
 
     total = ups + downs
 
-    if total < 8:
-        return "WAIT", "جوڵەیا بازارێ کێمە"
+    if total < 10:
+        return "WAIT", "جوڵەیا بازارێ کێمە", 0
 
     up_ratio = ups / total
     down_ratio = downs / total
@@ -138,37 +156,58 @@ def get_signal(symbol):
     buy_score = 0
     sell_score = 0
 
+    # TREND
     if fast > slow:
         buy_score += 1
 
     if fast < slow:
         sell_score += 1
 
-    if short_move > 0 and medium_move > 0:
+    # MOMENTUM
+    if momentum_short > 0 and momentum_medium > 0:
         buy_score += 1
 
-    if short_move < 0 and medium_move < 0:
+    if momentum_short < 0 and momentum_medium < 0:
         sell_score += 1
 
-    if up_ratio >= 0.55:
+    # TICK FLOW
+    if up_ratio >= 0.60:
         buy_score += 1
 
-    if down_ratio >= 0.55:
+    if down_ratio >= 0.60:
         sell_score += 1
 
-    if abs(medium_move) == 0:
-        return "WAIT", "بازار بێ جوڵەیە"
+    # RSI
+    if 52 <= strength <= 72:
+        buy_score += 1
 
-    if buy_score >= 2 and buy_score > sell_score:
-        return "BUY", "هێزا بلندبوونێ پشتراست بوو"
+    if 28 <= strength <= 48:
+        sell_score += 1
 
-    if sell_score >= 2 and sell_score > buy_score:
-        return "SELL", "هێزا نزمبوونێ پشتراست بوو"
+    # STRONG BUY
+    if (
+        buy_score >= 3
+        and buy_score > sell_score
+        and fast > slow
+        and momentum_short > 0
+        and momentum_medium > 0
+    ):
+        return "BUY", "Strong bullish momentum", buy_score
 
-    return "WAIT", "نیشانەکان یەکگرتوو نینن"
+    # STRONG SELL
+    if (
+        sell_score >= 3
+        and sell_score > buy_score
+        and fast < slow
+        and momentum_short < 0
+        and momentum_medium < 0
+    ):
+        return "SELL", "Strong bearish momentum", sell_score
+
+    return "WAIT", "نیشانەکان بەهێز نینن", max(buy_score, sell_score)
 
 
-# MENU BUTTONS
+# MENU
 def menu():
     keyboard = [
         [
@@ -186,9 +225,6 @@ def menu():
             InlineKeyboardButton("📊 Statistics", callback_data="stats"),
             InlineKeyboardButton("🔌 Status", callback_data="status"),
         ],
-        [
-            InlineKeyboardButton("🔄 Refresh Menu", callback_data="refresh"),
-        ],
     ]
 
     return InlineKeyboardMarkup(keyboard)
@@ -196,18 +232,19 @@ def menu():
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "╔══════════════════╗\n"
-        "     🧠 SMART OTC BOT\n"
-        "╚══════════════════╝\n\n"
-        "📌 جوتەکێ هەلبژێرە\n"
-        "⏱ Expiry: 15 seconds\n"
-        "📡 Live Market Data",
+        "╔════════════════════╗\n"
+        "     🧠 STRONG SIGNAL BOT\n"
+        "╚════════════════════╝\n\n"
+        "📡 Live OTC Data\n"
+        "⏱ Expiry: 15 Seconds\n"
+        "🎯 Strong Signal Mode\n\n"
+        "جوتەکێ هەلبژێرە:",
         reply_markup=menu()
     )
 
 
-# EVALUATE SIGNAL AFTER 15 SEC
-async def evaluate_signal(symbol, signal, entry_price):
+# CHECK RESULT AFTER EXPIRY
+async def evaluate_signal(symbol, signal, entry_price, context):
     await asyncio.sleep(EXPIRY)
 
     with lock:
@@ -215,7 +252,6 @@ async def evaluate_signal(symbol, signal, entry_price):
         last_time = last_tick[symbol]
 
     if not data or time.time() - last_time > 3:
-        logging.warning("Could not evaluate signal: stale price")
         return
 
     exit_price = data[-1][1]
@@ -240,20 +276,12 @@ async def evaluate_signal(symbol, signal, entry_price):
                 stats["draws"] += 1
 
 
-# CALLBACKS
+# BUTTON HANDLER
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
     choice = query.data
-
-    if choice == "refresh":
-        await query.message.reply_text(
-            "🧠 SMART OTC BOT\n\n"
-            "جوتەکێ هەلبژێرە:",
-            reply_markup=menu()
-        )
-        return
 
     if choice == "status":
         with lock:
@@ -263,7 +291,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
 
         await query.message.reply_text(
-            f"🔌 BOT STATUS\n\n"
+            f"🔌 STATUS\n\n"
             f"Bot: Running\n"
             f"Live pairs: {fresh}/5\n"
             f"Expiry: 15 sec",
@@ -273,32 +301,28 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if choice == "stats":
         with lock:
-            total = stats["total"]
             wins = stats["wins"]
             losses = stats["losses"]
             draws = stats["draws"]
+            total = stats["total"]
             buy = stats["buy"]
             sell = stats["sell"]
             wait = stats["wait"]
 
         decided = wins + losses
-
-        accuracy = (
-            wins / decided * 100
-            if decided else 0
-        )
+        accuracy = wins / decided * 100 if decided else 0
 
         await query.message.reply_text(
-            "📊 SIGNAL STATISTICS\n\n"
-            f"📌 Total evaluated: {total}\n"
+            "📊 STRONG SIGNAL STATS\n\n"
             f"🟢 Wins: {wins}\n"
             f"🔴 Losses: {losses}\n"
             f"⚪ Draws: {draws}\n"
-            f"🎯 Win rate: {accuracy:.1f}%\n\n"
-            f"🟢 BUY signals: {buy}\n"
-            f"🔴 SELL signals: {sell}\n"
-            f"🟡 WAIT signals: {wait}\n\n"
-            "⏱ Evaluation: 15 seconds",
+            f"🎯 Win rate: {accuracy:.1f}%\n"
+            f"📈 Evaluated: {total}\n\n"
+            f"BUY: {buy}\n"
+            f"SELL: {sell}\n"
+            f"WAIT: {wait}\n\n"
+            "Expiry: 15 sec",
             reply_markup=menu()
         )
         return
@@ -306,10 +330,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if choice not in SYMBOLS:
         return
 
-    signal, reason = get_signal(choice)
+    signal, reason, score = get_signal(choice)
 
     with lock:
         data = list(prices[choice])
+
         if signal == "BUY":
             stats["buy"] += 1
         elif signal == "SELL":
@@ -319,29 +344,25 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     price = data[-1][1] if data else "N/A"
 
-    if signal == "BUY":
-        emoji = "🟢"
-    elif signal == "SELL":
-        emoji = "🔴"
-    else:
-        emoji = "🟡"
+    emoji = "🟢" if signal == "BUY" else "🔴" if signal == "SELL" else "🟡"
 
     text = (
-        "╔══════════════════╗\n"
-        f"   📊 {SYMBOLS[choice]}\n"
-        "╚══════════════════╝\n\n"
+        "╔════════════════════╗\n"
+        f"       📊 {SYMBOLS[choice]}\n"
+        "╚════════════════════╝\n\n"
         f"Signal: {emoji} {signal}\n"
         f"Price: {price}\n"
         f"Expiry: {EXPIRY} sec\n"
-        f"Reason: {reason}\n\n"
-        "📡 Live OTCharts Data"
+        f"Strength Score: {score}/4\n"
+        f"Reason: {reason}\n"
     )
 
     await query.message.reply_text(text, reply_markup=menu())
 
     if signal in ("BUY", "SELL") and data:
+        import asyncio
         asyncio.create_task(
-            evaluate_signal(choice, signal, price)
+            evaluate_signal(choice, signal, price, context)
         )
 
 
@@ -352,18 +373,14 @@ def main():
     if not OTCHARTS_API_KEY:
         raise RuntimeError("OTCHARTS_API_KEY missing")
 
-    threading.Thread(
-        target=live_worker,
-        daemon=True
-    ).start()
+    threading.Thread(target=live_worker, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
 
-    logging.info("SMART OTC BOT STARTED")
-
+    logging.info("STRONG SIGNAL BOT STARTED")
     app.run_polling()
 
 
