@@ -189,16 +189,16 @@ async def start(
         )
         return
 
-    keyboard = ReplyKeyboardMarkup(
-        [[
-            KeyboardButton(
-                "📊 Open Signal App",
-                web_app=WebAppInfo(url=WEBAPP_URL)
-            )
-        ]],
-        resize_keyboard=True
-    )
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+keyboard = InlineKeyboardMarkup([
+    [
+        InlineKeyboardButton(
+            "📊 Open Signal App",
+            web_app=WebAppInfo(url=WEBAPP_URL)
+        )
+    ]
+])
     await update.message.reply_text(
         "📊 OTC SIGNAL\n\n"
         "دوگمەی خوارێ دابگرە بۆ کردنەڤەیا ئەپێ.",
