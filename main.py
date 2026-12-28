@@ -1,8 +1,7 @@
 
 import os
-import time
-import asyncio
 import logging
+import asyncio
 
 from otcharts import Client
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -13,181 +12,158 @@ from telegram.ext import (
     ContextTypes,
 )
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_ID = os.getenv("CHAT_ID")
-OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
-
-VENUE = "otc"
-TIMEFRAME = 60
-EXPIRY = 30
-COOLDOWN = 30
-
-SYMBOLS = [
-    "EURUSD_otc",
-    "GBPUSD_otc",
-    "USDJPY_otc",
-    "AUDUSD_otc",
-    "BTCUSD_otc",
-]
-
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-client = Client()
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+API_KEY = os.getenv("OTCHARTS_API_KEY")
 
-
-def ema(values, period):
-    alpha = 2 / (period + 1)
-    result = values[0]
-
-    for value in values[1:]:
-        result = alpha * value + (1 - alpha) * result
-    return result
-
-
-def analyze(symbol):
-    candles = client.candles(
-        VENUE,
-        symbol,
-        tf=TIMEFRAME,
-        limit=100,
-    )
-
-    if not candles or len(candles) < 60:
-        return None
-
-    bars = candles[:-1]
-    closes = [float(c.close) for c in bars]
-
-    fast = ema(closes[-30:], 9)
-    slow = ema(closes[-60:], 21)
-
-    price = closes[-1]
-    momentum = closes[-1] - closes[-4]
-
-    if fast > slow and price > fast and momentum > 0:
-        direction = "BUY"
-
-    elif fast < slow and price < fast and momentum < 0:
-        direction = "SELL"
-
-    else:
-        return None
-
-    return {
-        "symbol": symbol,
-        "direction": direction,
-        "price": price,
-    }
+PAIRS = {
+    "EUR/USD OTC": "EURUSD_otc",
+    "GBP/USD OTC": "GBPUSD_otc",
+    "USD/JPY OTC": "USDJPY_otc",
+    "AUD/USD OTC": "AUDUSD_otc",
+    "BTC/USD OTC": "BTCUSD_otc",
+}
 
 
 def get_keyboard():
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                "🟢 BUY",
-                callback_data="check_buy",
-            ),
-            InlineKeyboardButton(
-                "🔴 SELL",
-                callback_data="check_sell",
-            ),
-        ],
+                f"📊 {name}",
+                callback_data=f"PAIR:{name}"
+            )
+        ]
+        for name in PAIRS
     ])
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def calculate_ema(values, period):
+    multiplier = 2 / (period + 1)
+    ema = values[0]
+
+    for value in values[1:]:
+        ema = value * multiplier + ema * (1 - multiplier)
+
+    return ema
+
+
+def calculate_rsi(values, period=14):
+    changes = [
+        values[i] - values[i - 1]
+        for i in range(1, len(values))
+    ]
+
+    recent = changes[-period:]
+
+    gains = [max(change, 0) for change in recent]
+    losses = [abs(min(change, 0)) for change in recent]
+
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+
+    if avg_loss == 0:
+        return 100
+
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+
+def analyze_pair(symbol):
+    client = Client()
+
+    bars = client.candles(
+        "otc",
+        symbol,
+        tf=60,
+        limit=100
+    )
+
+    if not bars or len(bars) < 30:
+        return None
+
+    closes = [float(bar.close) for bar in bars]
+
+    ema9 = calculate_ema(closes, 9)
+    ema21 = calculate_ema(closes, 21)
+    rsi = calculate_rsi(closes)
+
+    if (
+        ema9 > ema21
+        and 52 <= rsi <= 68
+        and closes[-1] > closes[-2]
+    ):
+        return "BUY"
+
+    if (
+        ema9 < ema21
+        and 32 <= rsi <= 48
+        and closes[-1] < closes[-2]
+    ):
+        return "SELL"
+
+    return None
+
+
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     await update.message.reply_text(
-        "📊 OTC Signal Bot\n\n"
-        "M1 | Expiry 30 Seconds\n"
-        "دوگمەیێ بگرە بۆ چێکرنا بازارێ.",
-        reply_markup=get_keyboard(),
+        "جوتەکێ هەڵبژێرە:",
+        reply_markup=get_keyboard()
     )
 
 
-async def button_click(
+async def pair_selected(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
+    context: ContextTypes.DEFAULT_TYPE
 ):
     query = update.callback_query
     await query.answer()
 
-    now = time.time()
-    last = context.user_data.get("last_check", 0)
+    pair_name = query.data.replace("PAIR:", "")
+    symbol = PAIRS.get(pair_name)
 
-    if now - last < COOLDOWN:
-        await query.message.reply_text(
-            "⏳ کەمەکێ چاوەڕێ بکە و دووبارە تاقی بکە."
-        )
+    if not symbol:
         return
 
-    context.user_data["last_check"] = now
-
-    await query.message.reply_text(
-        "🔍 بازار دچێکەم... کەمەکێ چاوەڕێ بکە."
-    )
-
-    results = []
-
-    for symbol in SYMBOLS:
-        try:
-            signal = await asyncio.to_thread(analyze, symbol)
-
-            if signal:
-                results.append(signal)
-
-        except Exception as error:
-            logger.error("%s: %s", symbol, error)
-
-    if not results:
-        await query.message.reply_text(
-            "⏳ نوکە سیگناڵا بەهێز نینە. دەمێ دی تاقی بکە."
+    try:
+        signal = await asyncio.to_thread(
+            analyze_pair,
+            symbol
         )
-        return
 
-    signal = results[0]
+        if signal in ("BUY", "SELL"):
+            await query.message.reply_text(signal)
 
-    if signal["direction"] == "BUY":
-        action = "🟢 BUY بکە"
-    else:
-        action = "🔴 SELL بکە"
-
-    message = (
-        "━━━━━━━━━━━━━━━━━━\n"
-        "🚨 سیگناڵێ بەهێز\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"💱 Pair: {signal['symbol']}\n"
-        f"📢 {action}\n"
-        f"💰 Price: {signal['price']}\n"
-        "📊 Timeframe: M1\n"
-        "⏳ Expiry: 30 Seconds\n\n"
-        "━━━━━━━━━━━━━━━━━━"
-    )
-
-    await query.message.reply_text(
-        message,
-        reply_markup=get_keyboard(),
-    )
-
-
-async def post_init(application):
-    logger.info("Button signal bot started")
+    except Exception:
+        logger.exception(
+            "Signal analysis failed for %s",
+            pair_name
+        )
 
 
 def main():
-    if not BOT_TOKEN or not OTCHARTS_API_KEY:
-        raise RuntimeError("Missing API or Telegram token")
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is missing")
 
-    app = (
-        Application.builder()
-        .token(BOT_TOKEN)
-        .post_init(post_init)
-        .build()
-    )
+    if not API_KEY:
+        raise RuntimeError("OTCHARTS_API_KEY is missing")
+
+    app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(button_click))
 
+    app.add_handler(
+        CallbackQueryHandler(
+            pair_selected,
+            pattern=r"^PAIR:"
+        )
+    )
+
+    logger.info("Bot started")
     app.run_polling()
 
 
