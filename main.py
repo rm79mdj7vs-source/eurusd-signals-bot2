@@ -1,10 +1,6 @@
-
 import os
 import hmac
-import json
-import hashlib
 import logging
-import asyncio
 import threading
 from urllib.parse import parse_qsl
 
@@ -13,8 +9,8 @@ from otcharts import Client
 
 from telegram import (
     Update,
-    KeyboardButton,
-    ReplyKeyboardMarkup,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     WebAppInfo,
 )
 from telegram.ext import (
@@ -23,7 +19,11 @@ from telegram.ext import (
     ContextTypes,
 )
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -64,15 +64,15 @@ def verify_telegram_data(init_data):
         )
 
         secret_key = hmac.new(
-            BOT_TOKEN.encode(),
             b"WebAppData",
-            hashlib.sha256
+            BOT_TOKEN.encode(),
+            "sha256"
         ).digest()
 
         calculated_hash = hmac.new(
             secret_key,
             data_check_string.encode(),
-            hashlib.sha256
+            "sha256"
         ).hexdigest()
 
         return hmac.compare_digest(
@@ -102,6 +102,7 @@ def calculate_rsi(values, period=14):
     ]
 
     recent = changes[-period:]
+
     gains = [max(x, 0) for x in recent]
     losses = [abs(min(x, 0)) for x in recent]
 
@@ -112,6 +113,7 @@ def calculate_rsi(values, period=14):
         return 100
 
     rs = avg_gain / avg_loss
+
     return 100 - (100 / (1 + rs))
 
 
@@ -128,7 +130,10 @@ def analyze_pair(symbol):
     if not bars or len(bars) < 30:
         return None
 
-    closes = [float(bar.close) for bar in bars]
+    closes = [
+        float(bar.close)
+        for bar in bars
+    ]
 
     ema9 = calculate_ema(closes, 9)
     ema21 = calculate_ema(closes, 21)
@@ -159,12 +164,16 @@ def get_signal():
     pair_name = data.get("pair", "")
 
     if not verify_telegram_data(init_data):
-        return jsonify({"error": "Unauthorized"}), 401
+        return jsonify({
+            "error": "Unauthorized"
+        }), 401
 
     symbol = PAIRS.get(pair_name)
 
     if not symbol:
-        return jsonify({"error": "Invalid pair"}), 400
+        return jsonify({
+            "error": "Invalid pair"
+        }), 400
 
     try:
         signal = analyze_pair(symbol)
@@ -176,7 +185,10 @@ def get_signal():
 
     except Exception:
         logger.exception("Signal analysis failed")
-        return jsonify({"error": "Analysis unavailable"}), 500
+
+        return jsonify({
+            "error": "Analysis unavailable"
+        }), 500
 
 
 async def start(
@@ -189,16 +201,15 @@ async def start(
         )
         return
 
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "📊 Open Signal App",
+                web_app=WebAppInfo(url=WEBAPP_URL)
+            )
+        ]
+    ])
 
-keyboard = InlineKeyboardMarkup([
-    [
-        InlineKeyboardButton(
-            "📊 Open Signal App",
-            web_app=WebAppInfo(url=WEBAPP_URL)
-        )
-    ]
-])
     await update.message.reply_text(
         "📊 OTC SIGNAL\n\n"
         "دوگمەی خوارێ دابگرە بۆ کردنەڤەیا ئەپێ.",
@@ -230,9 +241,13 @@ def main():
     ).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
+
+    app.add_handler(
+        CommandHandler("start", start)
+    )
 
     logger.info("OTC Mini App Bot Started")
+
     app.run_polling()
 
 
