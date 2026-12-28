@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ku" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="theme-color" content="#071326">
+  <title>OTC SIGNAL</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; color: #f4f7ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at 15% 10%, #12356a 0, transparent 34%),
+        radial-gradient(circle at 90% 90%, #062c4c 0, transparent 35%),
+        #050d1c;
+      padding: 20px 15px 30px;
+    }
+    .wrap { max-width: 520px; margin: 0 auto; }
+    .header {
+      border: 1px solid #2878e8; border-radius: 24px; padding: 22px 16px;
+      background: linear-gradient(135deg, #102b52, #071326 70%);
+      box-shadow: 0 0 25px #1262c533; text-align: center;
+    }
+    .logo { font-size: 36px; margin-bottom: 5px; }
+    h1 { margin: 0; font-size: 27px; letter-spacing: 1px; }
+    .sub { color: #a9c8f5; margin-top: 8px; font-size: 14px; }
+    .section-title { color: #c5d8f5; margin: 24px 4px 12px; font-size: 14px; }
+    .pairs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .pair {
+      min-height: 68px; border: 1px solid #2865ad; border-radius: 16px;
+      background: linear-gradient(145deg, #172f53, #0b1a31);
+      color: white; font-size: 16px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; gap: 9px;
+      cursor: pointer; transition: .15s;
+    }
+    .pair:last-child { grid-column: 1 / -1; }
+    .pair.selected {
+      border: 2px solid #19b9ff; background: #123b68;
+      box-shadow: 0 0 18px #159bff55;
+    }
+    .meta { display: flex; gap: 9px; margin-top: 17px; }
+    .pill {
+      flex: 1; padding: 11px 8px; text-align: center; border-radius: 12px;
+      background: #10223d; border: 1px solid #234a79; color: #c7ddff;
+      font-size: 13px;
+    }
+    .signal-card {
+      margin-top: 20px; padding: 22px 16px; min-height: 150px;
+      border-radius: 20px; border: 1px solid #294c78;
+      background: linear-gradient(145deg, #102541, #081426);
+      text-align: center; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+    }
+    .signal-label { color: #9db7d9; font-size: 13px; }
+    .signal { font-size: 42px; font-weight: 900; margin-top: 9px; letter-spacing: 1px; }
+    .buy { color: #2cf58b; text-shadow: 0 0 20px #18d97866; }
+    .sell { color: #ff596c; text-shadow: 0 0 20px #ff435866; }
+    .empty { color: #a9bfdc; font-size: 14px; line-height: 1.7; }
+    .action {
+      width: 100%; margin-top: 16px; padding: 16px; border: 0;
+      border-radius: 14px; color: #041525; font-weight: 800; font-size: 16px;
+      background: linear-gradient(90deg, #22d6c5, #24a8ff);
+      box-shadow: 0 8px 24px #159bff33; cursor: pointer;
+    }
+    .action:disabled { opacity: .55; cursor: wait; }
+    .footer { text-align: center; color: #6683a9; font-size: 12px; margin-top: 22px; }
+    .error { color: #ff9b9b; font-size: 13px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="header">
+      <div class="logo">📈 🎯</div>
+      <h1>OTC SIGNAL</h1>
+      <div class="sub">جوتەکێ بازارێ هەڵبژێرە</div>
+    </header>
+
+    <div class="section-title">جوتەکان</div>
+    <section class="pairs">
+      <button class="pair selected" data-pair="EUR/USD">🇪🇺 EUR/USD</button>
+      <button class="pair" data-pair="GBP/USD">🇬🇧 GBP/USD</button>
+      <button class="pair" data-pair="USD/JPY">🇺🇸 USD/JPY</button>
+      <button class="pair" data-pair="AUD/USD">🇦🇺 AUD/USD</button>
+      <button class="pair" data-pair="BTC/USD">₿ BTC/USD</button>
+    </section>
+
+    <div class="meta">
+      <div class="pill">⏱ تایم‌فریم: M1</div>
+      <div class="pill">⌛ ماوە: 30 چرکە</div>
+    </div>
+
+    <section class="signal-card" aria-live="polite">
+      <div class="signal-label" id="signalLabel">سیگناڵ</div>
+      <div class="empty" id="signalText">جوتەکێ هەڵبژێرە و دوگمەی نوێکردنەوە دابگرە.</div>
+    </section>
+
+    <button class="action" id="refresh">↻ نوێکردنەوەی سیگناڵ</button>
+    <div class="error" id="error"></div>
+    <div class="footer">OTC SIGNAL · Trade carefully</div>
+  </main>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) { tg.ready(); tg.expand(); }
+
+    let selectedPair = "EUR/USD";
+    const pairButtons = document.querySelectorAll(".pair");
+    const refreshButton = document.getElementById("refresh");
+    const signalText = document.getElementById("signalText");
+    const signalLabel = document.getElementById("signalLabel");
+    const errorBox = document.getElementById("error");
+
+    pairButtons.forEach(button => {
+      button.addEventListener("click", () => {
+        selectedPair = button.dataset.pair;
+        pairButtons.forEach(item => item.classList.remove("selected"));
+        button.classList.add("selected");
+        signalLabel.textContent = selectedPair;
+        signalText.className = "empty";
+        signalText.textContent = "ئێستا نوێکردنەوەی سیگناڵ دابگرە.";
+        errorBox.textContent = "";
+      });
+    });
+
+    refreshButton.addEventListener("click", async () => {
+      if (!tg || !tg.initData) {
+        errorBox.textContent = "تکایە ئەم پانێڵە لەناڤ Telegram بکەرەڤە.";
+        return;
+      }
+
+      refreshButton.disabled = true;
+      refreshButton.textContent = "⏳ شیکاری دەکرێت...";
+      errorBox.textContent = "";
+      signalLabel.textContent = selectedPair;
+      signalText.className = "empty";
+      signalText.textContent = "چاوەڕێ بکە...";
+
+      try {
+        const response = await fetch("/api/signal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pair: selectedPair,
+            initData: tg.initData
+          })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error || "هەڵەیەک ڕوویدا.");
+        }
+
+        if (data.signal === "BUY") {
+          signalText.className = "signal buy";
+          signalText.textContent = "BUY";
+        } else if (data.signal === "SELL") {
+          signalText.className = "signal sell";
+          signalText.textContent = "SELL";
+        } else {
+          signalText.className = "empty";
+          signalText.textContent = "هێشتا سیگناڵێکی گونجاو نییە. دواتر دووبارە تاقی بکەرەوە.";
+        }
+      } catch (error) {
+        errorBox.textContent = error.message || "پەیوەندی بە سێرڤەرەوە نەکرا.";
+        signalText.className = "empty";
+        signalText.textContent = "";
+      } finally {
+        refreshButton.disabled = false;
+        refreshButton.textContent = "↻ نوێکردنەوەی سیگناڵ";
+      }
+    });
+  </script>
+</body>
+</html>
