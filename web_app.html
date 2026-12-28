@@ -1,243 +1,180 @@
-
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OTC SIGNAL PRO V2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <style>
-* { box-sizing: border-box; }
+* {
+    box-sizing: border-box;
+}
 
 body {
     margin: 0;
-    padding: 20px;
-    background: #071225;
-    color: #fff;
+    background: #07111f;
+    color: white;
     font-family: Arial, sans-serif;
-}
-
-.container {
-    max-width: 430px;
-    margin: auto;
-}
-
-.header {
     text-align: center;
-    margin: 15px 0 25px;
-}
-
-.header h1 {
-    color: #43baff;
-    font-size: 27px;
-    margin: 0;
-}
-
-.header p {
-    color: #8295b5;
-    font-size: 12px;
-    letter-spacing: 2px;
-}
-
-.panel {
-    background: #101f38;
-    border: 1px solid #203b5e;
-    border-radius: 18px;
     padding: 20px;
-    margin-bottom: 18px;
 }
 
-.label {
-    color: #8fa8c9;
-    font-size: 13px;
-    margin-bottom: 14px;
+h1 {
+    color: #00bfff;
+    font-size: 26px;
+}
+
+.subtitle {
+    color: #8fa9c9;
+    margin-bottom: 25px;
 }
 
 .pairs {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    gap: 12px;
 }
 
 .pair {
-    background: #172b48;
-    color: #dceaff;
-    border: 1px solid #294565;
+    background: #10233b;
+    border: 1px solid #174a78;
     border-radius: 12px;
-    padding: 16px 5px;
-    font-size: 14px;
+    padding: 17px 8px;
+    color: white;
+    font-size: 15px;
     font-weight: bold;
 }
 
 .pair.active {
-    background: #075a91;
-    border-color: #42baff;
-    color: white;
-    box-shadow: 0 0 14px #168bd955;
+    border: 2px solid #00bfff;
+    background: #123d61;
 }
 
 .info {
-    display: flex;
-    justify-content: space-between;
-    color: #9bb0ce;
-    font-size: 12px;
-    margin: 16px 0;
+    margin: 25px 0;
+    color: #00bfff;
 }
 
 .analyze {
     width: 100%;
-    border: 0;
-    border-radius: 13px;
-    padding: 17px;
-    background: #168bd5;
+    background: linear-gradient(90deg, #007bff, #00bfff);
+    border: none;
+    border-radius: 14px;
+    padding: 18px;
     color: white;
-    font-size: 16px;
+    font-size: 18px;
     font-weight: bold;
-}
-
-.analyze:disabled {
-    opacity: .5;
 }
 
 .result {
-    min-height: 110px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    font-size: 30px;
-    font-weight: bold;
+    margin-top: 25px;
+    background: #10233b;
+    border: 1px solid #174a78;
+    border-radius: 15px;
+    padding: 25px 15px;
 }
 
-.buy { color: #23e69a; }
-.sell { color: #ff6078; }
+.signal {
+    font-size: 32px;
+    font-weight: bold;
+    margin: 15px;
+}
+
+.buy {
+    color: #00ff9d;
+}
+
+.sell {
+    color: #ff496c;
+}
 
 .wait {
-    color: #a9bad2;
-    font-size: 17px;
+    color: #ffc857;
 }
 
 .details {
-    color: #8fa8c9;
-    font-size: 12px;
-    text-align: center;
+    color: #a8c4e5;
     line-height: 1.8;
 }
 
-.status {
-    color: #43baff;
-    text-align: center;
-    font-size: 12px;
-    margin-top: 15px;
-}
-
-.footer {
-    text-align: center;
-    color: #657d9e;
-    font-size: 11px;
-}
 </style>
 </head>
 
 <body>
-<div class="container">
 
-    <div class="header">
-        <h1>OTC SIGNAL PRO V2</h1>
-        <p>SMART MARKET ANALYSIS</p>
-    </div>
+<h1>⚡ OTC SIGNAL PRO</h1>
+<div class="subtitle">Smart Market Analysis</div>
 
-    <div class="panel">
-        <div class="label">SELECT OTC PAIR</div>
+<div class="pairs">
 
-        <div class="pairs">
-            <button class="pair active" data-pair="EUR/USD OTC">🇪🇺 EUR/USD</button>
-            <button class="pair" data-pair="GBP/USD OTC">🇬🇧 GBP/USD</button>
-            <button class="pair" data-pair="USD/JPY OTC">🇯🇵 USD/JPY</button>
-            <button class="pair" data-pair="AUD/USD OTC">🇦🇺 AUD/USD</button>
-            <button class="pair" data-pair="BTC/USD OTC">₿ BTC/USD</button>
-        </div>
+<button class="pair active" onclick="selectPair(this,'EURUSD_otc')">
+EUR/USD OTC
+</button>
 
-        <div class="info">
-            <span>TIMEFRAME: M1</span>
-            <span>EXPIRY: 30 SEC</span>
-        </div>
+<button class="pair" onclick="selectPair(this,'GBPUSD_otc')">
+GBP/USD OTC
+</button>
 
-        <button class="analyze" id="analyze">
-            🔍 ANALYZE SIGNAL
-        </button>
+<button class="pair" onclick="selectPair(this,'USDJPY_otc')">
+USD/JPY OTC
+</button>
 
-        <div class="status" id="status">
-            READY TO ANALYZE
-        </div>
-    </div>
+<button class="pair" onclick="selectPair(this,'AUDUSD_otc')">
+AUD/USD OTC
+</button>
 
-    <div class="panel">
-        <div class="label">SIGNAL RESULT</div>
-
-        <div class="result wait" id="result">
-            SELECT PAIR
-        </div>
-
-        <div class="details" id="details">
-            Waiting for market analysis
-        </div>
-    </div>
-
-    <div class="footer">
-        OTC SIGNAL PRO V2
-    </div>
+<button class="pair" onclick="selectPair(this,'BTCUSD_otc')">
+BTC/USD OTC
+</button>
 
 </div>
 
-<script>
-const tg = window.Telegram.WebApp;
+<div class="info">
+TIMEFRAME: M1<br>
+EXPIRY: 30 SECONDS
+</div>
 
+<button class="analyze" onclick="analyze()">
+ANALYZE SIGNAL
+</button>
+
+<div class="result">
+<div id="signal" class="signal wait">WAIT ⏳</div>
+<div id="details" class="details">
+Select pair and analyze
+</div>
+</div>
+
+<script>
+
+const tg = window.Telegram.WebApp;
 tg.ready();
 tg.expand();
 
-let selectedPair = "EUR/USD OTC";
-let isAnalyzing = false;
+let selectedPair = "EURUSD_otc";
 
-const result = document.getElementById("result");
-const details = document.getElementById("details");
-const analyze = document.getElementById("analyze");
-const statusText = document.getElementById("status");
+function selectPair(button, pair) {
+    selectedPair = pair;
 
-document.querySelectorAll(".pair").forEach(button => {
-    button.addEventListener("click", () => {
-
-        document.querySelectorAll(".pair").forEach(b => {
-            b.classList.remove("active");
-        });
-
-        button.classList.add("active");
-        selectedPair = button.dataset.pair;
-
-        result.textContent = "READY";
-        result.className = "result wait";
-        details.textContent = "Press ANALYZE SIGNAL";
-        statusText.textContent = "PAIR SELECTED";
+    document.querySelectorAll(".pair").forEach(b => {
+        b.classList.remove("active");
     });
-});
 
-async function getSignal() {
+    button.classList.add("active");
 
-    if (isAnalyzing) return;
+    document.getElementById("signal").innerText = "WAIT ⏳";
+    document.getElementById("details").innerText = "Pair selected";
+}
 
-    if (!tg.initData) {
-        result.textContent = "OPEN USING THE BOT BUTTON";
-        result.className = "result wait";
-        return;
-    }
+async function analyze() {
 
-    isAnalyzing = true;
-    analyze.disabled = true;
-    analyze.textContent = "ANALYZING...";
-    statusText.textContent = "CHECKING MARKET DATA...";
-    result.textContent = "PLEASE WAIT";
-    result.className = "result wait";
+    const signalBox = document.getElementById("signal");
+    const detailsBox = document.getElementById("details");
+
+    signalBox.innerText = "ANALYZING...";
+    signalBox.className = "signal wait";
+
+    detailsBox.innerText = "Please wait";
 
     try {
 
@@ -254,49 +191,31 @@ async function getSignal() {
 
         const data = await response.json();
 
-        if (!response.ok) {
-            throw new Error(data.error || "Request failed");
-        }
+        signalBox.innerText = data.signal || "ERROR";
 
         if (data.signal === "BUY") {
-            result.textContent = "BUY";
-            result.className = "result buy";
-        }
-        else if (data.signal === "SELL") {
-            result.textContent = "SELL";
-            result.className = "result sell";
-        }
-        else {
-            result.textContent = "NO SIGNAL";
-            result.className = "result wait";
+            signalBox.className = "signal buy";
+        } else if (data.signal === "SELL") {
+            signalBox.className = "signal sell";
+        } else {
+            signalBox.className = "signal wait";
         }
 
-        details.textContent =
-            "Pair: " + selectedPair +
-            " | Price: " + (data.price ?? "N/A") +
-            " | RSI: " + (data.rsi ?? "N/A") +
-            " | Trend: " + (data.trend ?? "N/A");
-
-        statusText.textContent =
-            data.reason || "ANALYSIS COMPLETE";
+        detailsBox.innerText =
+            "Price: " + (data.price ?? "N/A") +
+            "\nRSI: " + (data.rsi ?? "N/A") +
+            "\nTrend: " + (data.trend ?? "N/A") +
+            "\nReason: " + (data.reason ?? "Unknown");
 
     } catch (error) {
 
-        result.textContent = "ERROR";
-        result.className = "result wait";
-        details.textContent = error.message;
-        statusText.textContent = "CHECK API OR CONNECTION";
+        signalBox.innerText = "ERROR";
+        signalBox.className = "signal wait";
 
-    } finally {
-
-        isAnalyzing = false;
-        analyze.disabled = false;
-        analyze.textContent = "🔍 ANALYZE SIGNAL";
-
+        detailsBox.innerText = "Server connection failed";
     }
 }
 
-analyze.addEventListener("click", getSignal);
 </script>
 
 </body>
