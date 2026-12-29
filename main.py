@@ -223,12 +223,12 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         rsi_value = result["rsi"]
         rsi_text = f"{rsi_value:.2f}" if rsi_value is not None else "N/A"
         text = (
-            f"{result['pair']} · {result['timeframe']}\\n"
-            f"Signal: {result['signal']}\\n"
-            f"Strength: {result['strength']}%\\n"
-            f"Price: {result['price']}\\n"
-            f"RSI: {rsi_text}\\n"
-            f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\\n\\n"
+            f"{result['pair']} · {result['timeframe']}\n"
+            f"Signal: {result['signal']}\n"
+            f"Strength: {result['strength']}%\n"
+            f"Price: {result['price']}\n"
+            f"RSI: {rsi_text}\n"
+            f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\n\n"
             "Technical prediction only — profit is not guaranteed."
         )
         dashboard = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -242,9 +242,9 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "/start - Open bot and dashboard link\\n/pairs - List available OTC pairs\\n"
-        "/signal - Get EUR/USD OTC M1 signal\\n"
-        "Choose pair/timeframe: /signal EUR/USD OTC M1\\n"
+        "/start - Open bot and dashboard link\n/pairs - List available OTC pairs\n"
+        "/signal - Get EUR/USD OTC M1 signal\n"
+        "Choose pair/timeframe: /signal EUR/USD OTC M1\n"
         "Examples: /signal GBP/USD OTC M5, /signal USD/JPY OTC S15"
     )
 
