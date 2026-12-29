@@ -1,0 +1,98 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPT TRADE OTC</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d18;color:#edf3ff;font-family:Arial,sans-serif;padding:18px}
+header{text-align:center;padding:18px}
+h1{color:#36d9a0;letter-spacing:2px}
+.panel{background:#111a2b;border:1px solid #263650;border-radius:16px;padding:18px;margin:14px 0}
+label{display:block;color:#9eacc4;margin-bottom:8px}
+select,button{background:#1b2940;color:white;border:1px solid #344766;border-radius:9px;padding:12px;font-size:15px}
+select{width:100%}
+.buttons{display:flex;flex-wrap:wrap;gap:8px}
+button.active{background:#087b61;border-color:#36d9a0}
+.signal{text-align:center;font-size:32px;font-weight:bold;color:#f5c45d;padding:20px}
+.small{color:#9eacc4;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.item{background:#19263a;padding:12px;border-radius:10px}
+</style>
+</head>
+<body>
+<header>
+<h1>GPT TRADE OTC</h1>
+<p class="small">OTC SIGNAL DASHBOARD</p>
+</header>
+
+<div class="panel">
+<label>Currency Pair</label>
+<select id="pair">
+<option>EUR/USD OTC</option>
+<option>GBP/USD OTC</option>
+<option>USD/JPY OTC</option>
+<option>AUD/USD OTC</option>
+<option>EUR/JPY OTC</option>
+<option>GBP/JPY OTC</option>
+<option>USD/CHF OTC</option>
+<option>EUR/GBP OTC</option>
+<option>NZD/USD OTC</option>
+<option>USD/CAD OTC</option>
+</select>
+</div>
+
+<div class="panel">
+<label>Timeframe</label>
+<div class="buttons" id="frames">
+<button>S3</button><button>S5</button>
+<button>S15</button><button>S30</button>
+<button>M1</button><button>M5</button>
+<button>M15</button><button>M30</button>
+</div>
+</div>
+
+<div class="panel">
+<div class="small">CURRENT SIGNAL</div>
+<div class="signal" id="signal">WAIT ⏳</div>
+<div class="small" style="text-align:center" id="status">Waiting for live OTC data connection</div>
+</div>
+
+<div class="panel">
+<h3>Technical Analysis</h3>
+<div class="grid">
+<div class="item">Trend<br>—</div>
+<div class="item">EMA 50 / 200<br>—</div>
+<div class="item">Momentum<br>—</div>
+<div class="item">RSI<br>—</div>
+<div class="item">Price Level<br>—</div>
+<div class="item">Market Session<br>—</div>
+<div class="item">Timeframe Move<br>—</div>
+<div class="item">Summary<br>—</div>
+</div>
+</div>
+
+<div class="panel">
+<button style="width:100%" onclick="refreshSignal()">REFRESH SIGNAL</button>
+<p class="small" id="message">Live data is not connected yet.</p>
+</div>
+
+<script>
+document.querySelectorAll('#frames button').forEach(b=>{
+ b.onclick=()=>{
+ document.querySelectorAll('#frames button').forEach(x=>x.classList.remove('active'));
+ b.classList.add('active');
+ };
+});
+document.querySelector('#frames button:nth-child(5)').classList.add('active');
+
+function refreshSignal(){
+ document.getElementById('signal').textContent='WAIT ⏳';
+ document.getElementById('status').textContent='OTC data connection required';
+ document.getElementById('message').textContent='Dashboard ready. Live signal engine is not connected yet.';
+}
+</script>
+</body>
+</html>
