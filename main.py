@@ -1,36 +1,25 @@
-
 import os
 import logging
-import asyncio
-import requests
-from threading import Thread
-from flask import Flask, jsonify, send_from_directory
+import threading
+from datetime import datetime, timezone
+
+from flask import Flask, jsonify, send_from_directory, request
+from otcharts import Client
 from telegram import Update, ReplyKeyboardMarkup
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes,
-)
+from telegram.ext import Application, CommandHandler, ContextTypes
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+# -------------------- Configuration --------------------
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY", "").strip()
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-API_KEY = os.getenv("OTCHARTS_API_KEY")
-
+# API Lite on Pocket Option OTC allows up to five instruments.
 PAIRS = {
     "EUR/USD OTC": "EURUSD_otc",
     "GBP/USD OTC": "GBPUSD_otc",
     "USD/JPY OTC": "USDJPY_otc",
     "AUD/USD OTC": "AUDUSD_otc",
     "EUR/JPY OTC": "EURJPY_otc",
-    "GBP/JPY OTC": "GBPJPY_otc",
-    "USD/CHF OTC": "USDCHF_otc",
-    "EUR/GBP OTC": "EURGBP_otc",
-    "NZD/USD OTC": "NZDUSD_otc",
-    "USD/CAD OTC": "USDCAD_otc",
 }
-
 TIMEFRAMES = {
     "S5": 5,
     "S15": 15,
@@ -41,341 +30,232 @@ TIMEFRAMES = {
     "M30": 1800,
 }
 
-DEFAULT_PAIR = "EUR/USD OTC"
-DEFAULT_TF = "M1"
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+logger = logging.getLogger("gpt_trade_otc")
 
-# -----------------------------
-# OTC DATA
-# -----------------------------
-
-def get_candles(pair, timeframe):
-    if not API_KEY:
-        raise ValueError("OTCHARTS_API_KEY is missing")
-
-    if pair not in PAIRS:
-        raise ValueError("Unknown OTC pair")
-
-    if timeframe not in TIMEFRAMES:
-        raise ValueError("Unsupported timeframe")
-
-    response = requests.get(
-        "https://otcharts.com/v1/candles",
-        params={
-            "venue": "otc",
-            "symbol": PAIRS[pair],
-            "tf": TIMEFRAMES[timeframe],
-            "limit": 300,
-        },
-        headers={
-            "Authorization": f"Bearer {API_KEY}"
-        },
-        timeout=25,
-    )
-
-    response.raise_for_status()
-    data = response.json()
-    candles = data.get("candles", [])
-
-    if len(candles) < 220:
-        raise ValueError(
-            f"Not enough candles: {len(candles)}"
-        )
-
-    return candles
+app = Flask(__name__, static_folder=".", static_url_path="")
+_client = None
+_client_lock = threading.Lock()
 
 
-# -----------------------------
-# TECHNICAL ANALYSIS
-# -----------------------------
+def otc_client():
+    global _client
+    if not OTCHARTS_API_KEY:
+        raise RuntimeError("OTCHARTS_API_KEY is missing in Railway Variables.")
+    with _client_lock:
+        if _client is None:
+            # Client reads OTCHARTS_API_KEY from the environment.
+            _client = Client()
+        return _client
+
+
+def value(bar, name):
+    if isinstance(bar, dict):
+        return bar.get(name)
+    return getattr(bar, name, None)
+
 
 def ema(values, period):
-    multiplier = 2 / (period + 1)
-    result = values[0]
-
-    for value in values[1:]:
-        result = (
-            value * multiplier
-            + result * (1 - multiplier)
-        )
-
+    if len(values) < period:
+        return None
+    alpha = 2.0 / (period + 1)
+    result = sum(values[:period]) / period
+    for item in values[period:]:
+        result = item * alpha + result * (1 - alpha)
     return result
 
 
-def calculate_rsi(values, period=14):
-    changes = [
-        values[i] - values[i - 1]
-        for i in range(1, len(values))
-    ]
-
-    recent = changes[-period:]
-
-    gains = [
-        max(change, 0) for change in recent
-    ]
-    losses = [
-        abs(min(change, 0)) for change in recent
-    ]
-
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-
+def rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    gains, losses = [], []
+    for i in range(1, len(values)):
+        change = values[i] - values[i - 1]
+        gains.append(max(change, 0))
+        losses.append(max(-change, 0))
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(gains)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
     if avg_loss == 0:
-        return 100
-
+        return 100.0
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
 
-def analyze(pair, timeframe):
-    candles = get_candles(pair, timeframe)
+def get_candles(symbol, timeframe):
+    client = otc_client()
+    # OTCharts Python client: venue='otc' is the Pocket Option OTC book.
+    bars = list(client.candles("otc", symbol, tf=timeframe, limit=260))
+    if len(bars) < 60:
+        raise RuntimeError(f"Not enough candle history returned ({len(bars)} bars).")
+    return bars
 
-    # Ignore the candle still forming
-    closed = candles[:-1]
 
-    closes = [float(c["close"]) for c in closed]
-    highs = [float(c["high"]) for c in closed]
-    lows = [float(c["low"]) for c in closed]
+def analyze(pair_label, timeframe_label):
+    if pair_label not in PAIRS:
+        raise ValueError("Unknown OTC pair.")
+    if timeframe_label not in TIMEFRAMES:
+        raise ValueError("Unsupported timeframe.")
 
-    fast = ema(closes[-100:], 50)
-    slow = ema(closes[-220:], 200)
-    price = closes[-1]
+    bars = get_candles(PAIRS[pair_label], TIMEFRAMES[timeframe_label])
+    # The final candle may still be forming; use only closed candles.
+    closed = bars[:-1]
+    closes = [float(value(bar, "close")) for bar in closed]
+    highs = [float(value(bar, "high")) for bar in closed]
+    lows = [float(value(bar, "low")) for bar in closed]
 
-    rsi = calculate_rsi(closes)
-    momentum = price - closes[-4]
+    fast = ema(closes, 50)
+    slow = ema(closes, 200)
+    current = closes[-1]
+    previous = closes[-2]
+    momentum = current - closes[-4]
+    current_rsi = rsi(closes, 14)
 
-    recent_high = max(highs[-20:])
-    recent_low = min(lows[-20:])
+    checks = [
+        ("EMA 50 above EMA 200", fast is not None and slow is not None and fast > slow,
+         fast is not None and slow is not None and fast < slow),
+        ("Price above EMA 50", fast is not None and current > fast,
+         fast is not None and current < fast),
+        ("RSI momentum", current_rsi is not None and 50 < current_rsi < 70,
+         current_rsi is not None and 30 < current_rsi < 50),
+        ("Recent momentum", momentum > 0, momentum < 0),
+        ("Last candle direction", current > previous, current < previous),
+        ("Price near recent high/low", current >= max(highs[-10:]),
+         current <= min(lows[-10:])),
+        ("Short trend confirmation", closes[-1] > closes[-5],
+         closes[-1] < closes[-5]),
+        ("Volatility check", (max(highs[-10:]) - min(lows[-10:])) > 0,
+         (max(highs[-10:]) - min(lows[-10:])) > 0),
+    ]
+    buy_score = sum(1 for _, buy, _ in checks if buy)
+    sell_score = sum(1 for _, _, sell in checks if sell)
 
-    checks = {
-        "Trend": fast > slow,
-        "EMA 50/200": price > fast,
-        "Momentum": momentum > 0,
-        "RSI": 50 < rsi < 70,
-        "Timeframe Move": closes[-1] > closes[-2],
-        "Price Level": price > (recent_high + recent_low) / 2,
-        "Market Data": True,
-        "Candle Confirmation": closes[-1] > closes[-2],
-    }
-
-    buy_score = sum(checks.values())
-    sell_score = len(checks) - buy_score
-
-    if buy_score >= 6:
+    if buy_score >= 6 and buy_score - sell_score >= 3:
         signal = "BUY"
-    elif sell_score >= 6:
+    elif sell_score >= 6 and sell_score - buy_score >= 3:
         signal = "SELL"
     else:
         signal = "WAIT"
 
+    strength = max(buy_score, sell_score) * 100 // len(checks)
+    checklist = [
+        {"name": name, "buy": bool(buy), "sell": bool(sell)}
+        for name, buy, sell in checks
+    ]
     return {
-        "pair": pair,
-        "timeframe": timeframe,
+        "ok": True,
+        "pair": pair_label,
+        "symbol": PAIRS[pair_label],
+        "timeframe": timeframe_label,
         "signal": signal,
-        "price": price,
-        "rsi": round(rsi, 2),
-        "ema50": round(fast, 6),
-        "ema200": round(slow, 6),
+        "strength": strength,
+        "price": current,
+        "ema50": fast,
+        "ema200": slow,
+        "rsi": current_rsi,
         "buy_score": buy_score,
         "sell_score": sell_score,
-        "checks": {
-            key: bool(value)
-            for key, value in checks.items()
-        },
-        "candle_time": closed[-1]["time"],
+        "checklist": checklist,
+        "candle_time": value(closed[-1], "time"),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "notice": "Technical prediction only. Not a guaranteed result or financial advice."
     }
 
 
-# -----------------------------
-# TELEGRAM BOT
-# -----------------------------
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [
-        ["/signal", "/pairs"],
-        ["/help"],
-    ]
-
-    await update.message.reply_text(
-        "🤖 GPT TRADE OTC\n\n"
-        "Welcome!\n"
-        "Pocket Option OTC signal system.\n\n"
-        "Use /signal to get a signal.\n"
-        "Use /pairs to see available pairs.",
-        reply_markup=ReplyKeyboardMarkup(
-            keyboard,
-            resize_keyboard=True
-        ),
-    )
-
-
-async def pairs_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    message = "📊 AVAILABLE OTC PAIRS\n\n"
-
-    for pair in PAIRS:
-        message += f"• {pair}\n"
-
-    await update.message.reply_text(message)
-
-
-async def signal_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    pair = DEFAULT_PAIR
-    timeframe = DEFAULT_TF
-
-    if len(context.args) >= 1:
-        symbol = context.args[0].upper()
-
-        for name, code in PAIRS.items():
-            if symbol == code.upper():
-                pair = name
-                break
-
-    if len(context.args) >= 2:
-        timeframe = context.args[1].upper()
-
-    await update.message.reply_text(
-        f"⏳ Analyzing {pair} ({timeframe})..."
-    )
-
-    try:
-        result = await asyncio.to_thread(
-            analyze, pair, timeframe
-        )
-
-        message = (
-            f"🤖 GPT TRADE OTC\n\n"
-            f"Pair: {result['pair']}\n"
-            f"Timeframe: {result['timeframe']}\n"
-            f"Signal: {result['signal']}\n"
-            f"Price: {result['price']}\n"
-            f"RSI: {result['rsi']}\n"
-            f"EMA 50: {result['ema50']}\n"
-            f"EMA 200: {result['ema200']}\n\n"
-            f"BUY checks: {result['buy_score']}/8\n"
-            f"SELL checks: {result['sell_score']}/8"
-        )
-
-        await update.message.reply_text(message)
-
-    except Exception as error:
-        logger.exception("Signal error")
-        await update.message.reply_text(
-            f"⚠️ Data error: {str(error)}"
-        )
-
-
-async def help_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    await update.message.reply_text(
-        "/start - Start bot\n"
-        "/pairs - Show OTC pairs\n"
-        "/signal - Analyze default pair\n\n"
-        "Example:\n"
-        "/signal EURUSD_otc M1"
-    )
-
-
-# -----------------------------
-# WEB DASHBOARD
-# -----------------------------
-
-dashboard = Flask(
-    __name__,
-    static_folder=".",
-    static_url_path=""
-)
-
-
-@dashboard.route("/")
-def home():
+@app.get("/")
+def dashboard():
     return send_from_directory(".", "index.html")
 
 
-@dashboard.route("/health")
+@app.get("/health")
 def health():
-    return jsonify({
-        "status": "running",
-        "dashboard": "GPT TRADE OTC"
-    })
+    return jsonify({"status": "running", "telegram_configured": bool(BOT_TOKEN),
+                    "otcharts_configured": bool(OTCHARTS_API_KEY)})
 
 
-@dashboard.route("/api/signal")
-def dashboard_signal():
-    from flask import request
-
-    pair = request.args.get("pair", DEFAULT_PAIR)
-    timeframe = request.args.get("tf", DEFAULT_TF)
-
+@app.get("/api/signal")
+def api_signal():
+    pair = request.args.get("pair", "EUR/USD OTC")
+    timeframe = request.args.get("tf", "M1")
     try:
-        result = analyze(pair, timeframe)
-        return jsonify(result)
-
-    except Exception as error:
-        logger.exception("Dashboard error")
-        return jsonify({
-            "error": str(error),
-            "signal": "WAIT"
-        }), 400
+        return jsonify(analyze(pair, timeframe))
+    except Exception as exc:
+        logger.exception("Signal request failed")
+        return jsonify({"ok": False, "error": str(exc)}), 502
 
 
-def run_dashboard():
-    port = int(os.getenv("PORT", "8080"))
-
-    dashboard.run(
-        host="0.0.0.0",
-        port=port,
-        use_reloader=False,
-        threaded=True
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [["/signal", "/pairs"], ["/help"]]
+    await update.message.reply_text(
+        "GPT TRADE OTC is running. Use /signal for a technical signal.",
+        reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
     )
 
 
-# -----------------------------
-# START EVERYTHING
-# -----------------------------
+async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Available OTC pairs:\n" + "\n".join(PAIRS.keys()))
+
+
+async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    pair = "EUR/USD OTC"
+    timeframe = "M1"
+    if context.args:
+        requested = " ".join(context.args).upper()
+        for label in PAIRS:
+            if requested in (label.upper(), PAIRS[label].upper()):
+                pair = label
+                break
+    try:
+        result = analyze(pair, timeframe)
+        text = (
+            f"{result['pair']} · {result['timeframe']}\n"
+            f"Signal: {result['signal']}\n"
+            f"Strength: {result['strength']}%\n"
+            f"Price: {result['price']}\n"
+            f"RSI: {result['rsi']:.2f}\n\n"
+            "Prediction only — profit is not guaranteed."
+        )
+        await update.message.reply_text(text)
+    except Exception as exc:
+        logger.exception("Telegram signal failed")
+        await update.message.reply_text(f"Could not get a signal: {exc}")
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "/start - Open bot\n/pairs - List available OTC pairs\n"
+        "/signal - Get EUR/USD OTC M1 signal\n"
+        "For another pair: /signal GBP/USD OTC"
+    )
+
+
+def run_web():
+    port = int(os.getenv("PORT", "8080"))
+    app.run(host="0.0.0.0", port=port, use_reloader=False, threaded=True)
+
 
 def main():
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing")
+        raise RuntimeError("BOT_TOKEN is missing in Railway Variables.")
+    if not OTCHARTS_API_KEY:
+        raise RuntimeError("OTCHARTS_API_KEY is missing in Railway Variables.")
 
-    if not API_KEY:
-        raise RuntimeError("OTCHARTS_API_KEY is missing")
+    # Run Flask in a single background thread; Telegram polling runs once.
+    threading.Thread(target=run_web, name="dashboard", daemon=True).start()
 
-    Thread(
-        target=run_dashboard,
-        daemon=True
-    ).start()
+    application = Application.builder().token(BOT_TOKEN).build()
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("pairs", pairs_command))
+    application.add_handler(CommandHandler("signal", signal_command))
+    application.add_handler(CommandHandler("help", help_command))
 
-    application = (
-        Application.builder()
-        .token(BOT_TOKEN)
-        .build()
-    )
-
-    application.add_handler(
-        CommandHandler("start", start)
-    )
-    application.add_handler(
-        CommandHandler("pairs", pairs_command)
-    )
-    application.add_handler(
-        CommandHandler("signal", signal_command)
-    )
-    application.add_handler(
-        CommandHandler("help", help_command)
-    )
-
-    logger.info("GPT TRADE OTC starting")
-
-    application.run_polling(
-        drop_pending_updates=True
-    )
+    logger.info("GPT TRADE OTC bot and dashboard starting")
+    application.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
