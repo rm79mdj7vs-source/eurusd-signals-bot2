@@ -245,7 +245,7 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Price: {result['price']}\n"
             f"RSI: {rsi_text}\n"
             + (f"MACD: {result['macd']:.6f} / Signal: {result['macd_signal']:.6f}\n" if result["macd"] is not None and result["macd_signal"] is not None else "MACD: N/A\n")
-            f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\n\n"
+            + f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\n\n"
             "Technical prediction only — profit is not guaranteed."
         )
         dashboard = InlineKeyboardMarkup([[InlineKeyboardButton(
