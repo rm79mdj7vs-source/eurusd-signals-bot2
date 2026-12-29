@@ -87,6 +87,19 @@ def rsi(values, period=14):
     return 100 - (100 / (1 + rs))
 
 
+def macd(values, fast_period=12, slow_period=26, signal_period=9):
+    if len(values) < slow_period + signal_period:
+        return None, None
+    fast_line, slow_line = [], []
+    for i in range(len(values)):
+        fast_line.append(ema(values[:i + 1], fast_period))
+        slow_line.append(ema(values[:i + 1], slow_period))
+    line = [a - b for a, b in zip(fast_line, slow_line) if a is not None and b is not None]
+    if len(line) < signal_period:
+        return None, None
+    return line[-1], ema(line, signal_period)
+
+
 def get_candles(symbol, timeframe):
     client = otc_client()
     # OTCharts Python client: venue='otc' is the Pocket Option OTC book.
@@ -115,6 +128,7 @@ def analyze(pair_label, timeframe_label):
     previous = closes[-2]
     momentum = current - closes[-4]
     current_rsi = rsi(closes, 14)
+    macd_line, macd_signal = macd(closes)
 
     checks = [
         ("EMA 50 above EMA 200", fast is not None and slow is not None and fast > slow,
@@ -129,13 +143,15 @@ def analyze(pair_label, timeframe_label):
          current <= min(lows[-10:])),
         ("Short trend confirmation", closes[-1] > closes[-5],
          closes[-1] < closes[-5]),
+        ("MACD momentum confirmation", macd_line is not None and macd_signal is not None and macd_line > macd_signal,
+         macd_line is not None and macd_signal is not None and macd_line < macd_signal),
     ]
     buy_score = sum(1 for _, buy, _ in checks if buy)
     sell_score = sum(1 for _, _, sell in checks if sell)
 
-    if buy_score >= 6 and buy_score - sell_score >= 3:
+    if buy_score >= 6 and buy_score - sell_score >= 3 and current_rsi is not None and current_rsi < 75:
         signal = "BUY"
-    elif sell_score >= 6 and sell_score - buy_score >= 3:
+    elif sell_score >= 6 and sell_score - buy_score >= 3 and current_rsi is not None and current_rsi > 25:
         signal = "SELL"
     else:
         signal = "WAIT"
@@ -156,6 +172,8 @@ def analyze(pair_label, timeframe_label):
         "ema50": fast,
         "ema200": slow,
         "rsi": current_rsi,
+        "macd": macd_line,
+        "macd_signal": macd_signal,
         "buy_score": buy_score,
         "sell_score": sell_score,
         "checklist": checklist,
@@ -226,6 +244,7 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Strength: {result['strength']}%\n"
             f"Price: {result['price']}\n"
             f"RSI: {rsi_text}\n"
+            + (f"MACD: {result['macd']:.6f} / Signal: {result['macd_signal']:.6f}\n" if result["macd"] is not None and result["macd_signal"] is not None else "MACD: N/A\n")
             f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\n\n"
             "Technical prediction only — profit is not guaranteed."
         )
