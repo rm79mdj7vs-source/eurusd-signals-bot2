@@ -1,28 +1,27 @@
-GPT TRADE OTC
-● Ready
-MARKET SELECTION
-OTC PAIR
-EUR/USD OTCGBP/USD OTCUSD/JPY OTCAUD/USD OTCEUR/JPY OTC
-TIMEFRAME
-S5S15S30M1M5M15M30
-ANALYZE MARKET
-The dashboard requests recorded OTC candles when you press Analyze. It does not place trades.
-CURRENT SIGNAL
-WAIT
-Choose a pair and analyze the market.
-PRICE
-—
-RSI 14
-—
-STRENGTH
-—
-EMA 50
-—
-EMA 200
-—
-SCORE
-—
-
-8-POINT TECHNICAL CHECKLIST
-No analysis yet.
-Important: Signals are technical estimates, not guarantees. OTC prices and payouts can change quickly. Never risk money you cannot afford to lose.
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080d18">
+<title>GPT TRADE OTC</title>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--panel2:#0d1524;--line:#26344b;--muted:#91a0b8;--text:#eef4ff;--cyan:#55d6d1;--green:#39d98a;--red:#ff657a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#1c3550 0,transparent 55%),var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}.wrap{width:min(980px,100%);margin:auto;padding:28px 18px 48px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:26px}.brand{display:flex;align-items:center;gap:12px}.logo{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#55d6d1,#4b83e6);display:grid;place-items:center;color:#07111c;font-weight:900;font-size:20px}.brand h1{font-size:19px;letter-spacing:.08em;margin:0}.brand p{margin:2px 0 0;color:var(--muted);font-size:12px;letter-spacing:.12em}.status{border:1px solid #24533f;background:#10271f;color:#8af0b7;padding:7px 11px;border-radius:99px;font-size:12px}.dot{display:inline-block;width:7px;height:7px;background:var(--green);border-radius:50%;margin-right:7px}.intro{margin:0 0 20px}.intro h2{font-size:clamp(23px,5vw,32px);margin:0 0 5px}.intro p{margin:0;color:var(--muted)}.panel{background:linear-gradient(145deg,rgba(20,32,51,.97),rgba(13,21,36,.97));border:1px solid var(--line);border-radius:20px;padding:20px;margin-bottom:16px;box-shadow:0 18px 50px #0003}.section-title{font-size:12px;letter-spacing:.16em;color:var(--cyan);font-weight:800;margin:0 0 16px}.controls{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}label{display:block;font-size:11px;color:var(--muted);letter-spacing:.12em;margin:0 0 7px}select,button{width:100%;min-height:46px;border-radius:11px;border:1px solid var(--line);font:inherit}select{background:#0a1220;color:var(--text);padding:0 12px}button{border:0;background:linear-gradient(100deg,#55d6d1,#6ba7ff);color:#07111c;font-weight:850;padding:0 22px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}.hint{color:var(--muted);font-size:12px;margin:13px 0 0}.signal-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.signal-head h3{font-size:12px;letter-spacing:.14em;color:var(--muted);margin:0}.signal-pill{padding:8px 17px;border-radius:99px;background:#253149;color:#c6d2e5;font-weight:900;letter-spacing:.1em}.signal-pill.BUY{background:#123b2d;color:#73efae}.signal-pill.SELL{background:#421d2a;color:#ff8a9a}.signal-pill.WAIT{background:#3a3020;color:#f4d27d}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:17px}.metric{background:var(--panel2);border:1px solid #202e43;border-radius:13px;padding:13px}.metric span{display:block;color:var(--muted);font-size:10px;letter-spacing:.12em}.metric strong{display:block;font-size:20px;margin-top:5px;overflow-wrap:anywhere}.submetrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}.checks{display:grid;grid-template-columns:1fr 1fr;gap:9px}.check{background:var(--panel2);border:1px solid #202e43;border-radius:11px;padding:11px 12px;display:flex;justify-content:space-between;gap:8px;font-size:13px}.check b{font-size:11px;white-space:nowrap}.yes{color:var(--green)}.no{color:var(--muted)}.error{color:#ff9aaa;background:#351a27;border:1px solid #6d2d40;padding:12px;border-radius:11px;margin-top:13px;display:none}.footer{color:var(--muted);font-size:11px;text-align:center;margin:20px 8px 0}.updated{color:var(--muted);font-size:11px;margin-top:14px}@media(max-width:650px){.wrap{padding:20px 13px 34px}.controls{grid-template-columns:1fr 1fr}.controls button{grid-column:1/-1}.metrics,.submetrics{grid-template-columns:repeat(2,1fr)}.checks{grid-template-columns:1fr}.panel{padding:16px}.brand h1{font-size:16px}}
+</style></head>
+<body><main class="wrap">
+<header class="top"><div class="brand"><div class="logo">G</div><div><h1>GPT TRADE OTC</h1><p>MARKET ANALYSIS DASHBOARD</p></div></div><div class="status"><span class="dot"></span>WEB APP</div></header>
+<section class="intro"><h2>OTC Market Scanner</h2><p>Choose an OTC pair and timeframe to request a technical analysis.</p></section>
+<section class="panel"><h2 class="section-title">MARKET SELECTION</h2><div class="controls">
+<div><label for="pair">OTC PAIR</label><select id="pair"><option>EUR/USD OTC</option><option>GBP/USD OTC</option><option>USD/JPY OTC</option><option>AUD/USD OTC</option><option>EUR/JPY OTC</option></select></div>
+<div><label for="tf">TIMEFRAME</label><select id="tf"><option>S5</option><option>S15</option><option>S30</option><option selected>M1</option><option>M5</option><option>M15</option><option>M30</option></select></div><button id="analyze">ANALYZE MARKET</button></div><p class="hint">Analysis is requested only when you press the button. No trades are placed.</p><div id="error" class="error" role="alert"></div></section>
+<section class="panel"><div class="signal-head"><h3>CURRENT SIGNAL</h3><div id="signal" class="signal-pill WAIT">WAIT</div></div><div id="summary" class="hint">Choose a pair and analyze the market.</div>
+<div class="metrics"><div class="metric"><span>PRICE</span><strong id="price">—</strong></div><div class="metric"><span>RSI 14</span><strong id="rsi">—</strong></div><div class="metric"><span>STRENGTH</span><strong id="strength">—</strong></div></div>
+<div class="submetrics"><div class="metric"><span>EMA 50</span><strong id="ema50">—</strong></div><div class="metric"><span>EMA 200</span><strong id="ema200">—</strong></div><div class="metric"><span>BUY / SELL SCORE</span><strong id="score">—</strong></div></div><div class="updated" id="updated"></div></section>
+<section class="panel"><h2 class="section-title">8-POINT TECHNICAL CHECKLIST</h2><div id="checks" class="checks"><div class="hint">No analysis yet.</div></div></section>
+<p class="footer">Signals are technical estimates, not guarantees or financial advice. OTC prices and payouts can change quickly. Never risk money you cannot afford to lose.</p></main>
+<script>
+const $=id=>document.getElementById(id);const fmt=v=>v===null||v===undefined||!Number.isFinite(Number(v))?"—":Number(v).toFixed(5);
+function showError(m){$("error").textContent=m;$("error").style.display="block"}
+function render(d){$("signal").textContent=d.signal||"WAIT";$("signal").className="signal-pill "+(d.signal||"WAIT");$("summary").textContent=d.pair+" · "+d.timeframe+" · Technical estimate";$("price").textContent=fmt(d.price);$("rsi").textContent=fmt(d.rsi);$("strength").textContent=(d.strength??"—")+"%";$("ema50").textContent=fmt(d.ema50);$("ema200").textContent=fmt(d.ema200);$("score").textContent=(d.buy_score??"—")+" / "+(d.sell_score??"—");$("updated").textContent=d.updated_at?"Updated: "+new Date(d.updated_at).toLocaleString():"";const a=Array.isArray(d.checklist)?d.checklist:[];$("checks").innerHTML=a.length?a.map(x=>{const n=String(x.name||"Check").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));return '<div class="check"><span>'+n+'</span><b class="'+(x.buy||x.sell?"yes":"no")+'">'+(x.buy?"BUY ✓":"BUY —")+" · "+(x.sell?"SELL ✓":"SELL —")+"</b></div>"}).join(""):'<div class="hint">No checklist data returned.</div>'}
+async function analyze(){const b=$("analyze");b.disabled=true;b.textContent="ANALYZING…";$("error").style.display="none";try{const p=new URLSearchParams({pair:$("pair").value,tf:$("tf").value});const r=await fetch("/api/signal?"+p.toString(),{method:"GET",headers:{"Accept":"application/json"}});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Could not retrieve analysis.");render(d)}catch(e){showError(e.message||"Request failed. Please try again.")}finally{b.disabled=false;b.textContent="ANALYZE MARKET"}}
+$("analyze").addEventListener("click",analyze);
+</script></body></html>
