@@ -129,8 +129,6 @@ def analyze(pair_label, timeframe_label):
          current <= min(lows[-10:])),
         ("Short trend confirmation", closes[-1] > closes[-5],
          closes[-1] < closes[-5]),
-        ("Volatility check", (max(highs[-10:]) - min(lows[-10:])) > 0,
-         (max(highs[-10:]) - min(lows[-10:])) > 0),
     ]
     buy_score = sum(1 for _, buy, _ in checks if buy)
     sell_score = sum(1 for _, _, sell in checks if sell)
