@@ -1,302 +1,244 @@
 import os
-import time
-import hmac
-import hashlib
 import logging
-import threading
-from urllib.parse import parse_qsl
+from typing import List, Dict, Any
 
-from flask import Flask, request, jsonify, send_from_directory
 from otcharts import Client
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    Application, CommandHandler, CallbackQueryHandler, ContextTypes
+)
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-from telegram.ext import Application, CommandHandler, ContextTypes
-
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-API_KEY = os.getenv("OTCHARTS_API_KEY")
-WEBAPP_URL = os.getenv("WEBAPP_URL")
-PORT = int(os.getenv("PORT", "8080"))
+OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 
-PAIRS = {
-    "EURUSD_otc": "EUR/USD OTC",
-    "GBPUSD_otc": "GBP/USD OTC",
-    "USDJPY_otc": "USD/JPY OTC",
-    "AUDUSD_otc": "AUD/USD OTC",
-    "BTCUSD_otc": "BTC/USD OTC",
-}
+# Check that these symbols are supported by your OTC chart-data provider.
+PAIRS = [
+    ("EUR/USD OTC", "EURUSD_otc"),
+    ("GBP/USD OTC", "GBPUSD_otc"),
+    ("USD/JPY OTC", "USDJPY_otc"),
+    ("AUD/USD OTC", "AUDUSD_otc"),
+    ("EUR/JPY OTC", "EURJPY_otc"),
+    ("GBP/JPY OTC", "GBPJPY_otc"),
+    ("USD/CHF OTC", "USDCHF_otc"),
+    ("EUR/GBP OTC", "EURGBP_otc"),
+    ("NZD/USD OTC", "NZDUSD_otc"),
+    ("USD/CAD OTC", "USDCAD_otc"),
+]
 
-PAIR_ALIASES = {
-    "EUR/USD OTC": "EURUSD_otc",
-    "GBP/USD OTC": "GBPUSD_otc",
-    "USD/JPY OTC": "USDJPY_otc",
-    "AUD/USD OTC": "AUDUSD_otc",
-    "BTC/USD OTC": "BTCUSD_otc",
-}
+TIMEFRAME_SECONDS = 60  # M1
+CANDLE_LIMIT = 220
+EMA_FAST = 9
+EMA_MID = 21
+EMA_SLOW = 50
+EMA_LONG = 200
+RSI_PERIOD = 14
 
-app = Flask(__name__)
-client = Client()
+def pair_menu():
+    buttons = []
+    for label, symbol in PAIRS:
+        buttons.append([InlineKeyboardButton(label, callback_data=f"pair:{symbol}")])
+    buttons.append([InlineKeyboardButton("🔄 Refresh pair list", callback_data="menu")])
+    return InlineKeyboardMarkup(buttons)
 
+def main_menu(symbol=None):
+    rows = [
+        [InlineKeyboardButton("📊 Choose OTC pair", callback_data="menu")],
+        [InlineKeyboardButton("🔄 Refresh signal", callback_data=f"signal:{symbol}" if symbol else "menu")],
+        [InlineKeyboardButton("ℹ️ Help", callback_data="help")],
+    ]
+    return InlineKeyboardMarkup(rows)
 
-@app.route("/")
-def home():
-    return send_from_directory(".", "web_app.html")
-
-
-@app.route("/health")
-def health():
-    return jsonify({"status": "running"})
-
-
-def verify_telegram_data(init_data):
-    if not BOT_TOKEN or not init_data:
-        return False
-
-    try:
-        data = dict(parse_qsl(init_data))
-        received_hash = data.pop("hash", None)
-
-        if not received_hash:
-            return False
-
-        auth_date = int(data.get("auth_date", "0"))
-
-        if time.time() - auth_date > 86400:
-            return False
-
-        check_string = "\n".join(
-            f"{key}={value}"
-            for key, value in sorted(data.items())
-        )
-
-        secret_key = hmac.new(
-            b"WebAppData",
-            BOT_TOKEN.encode(),
-            hashlib.sha256,
-        ).digest()
-
-        calculated_hash = hmac.new(
-            secret_key,
-            check_string.encode(),
-            hashlib.sha256,
-        ).hexdigest()
-
-        return hmac.compare_digest(
-            calculated_hash,
-            received_hash,
-        )
-
-    except Exception:
-        logger.exception("Telegram validation failed")
-        return False
-
-
-def ema(values, period):
+def ema(values: List[float], period: int) -> float:
     if len(values) < period:
-        return None
-
-    multiplier = 2 / (period + 1)
+        raise ValueError("Not enough candles for EMA")
+    k = 2 / (period + 1)
     result = sum(values[:period]) / period
-
     for value in values[period:]:
-        result = value * multiplier + result * (1 - multiplier)
-
+        result = value * k + result * (1 - k)
     return result
 
-
-def rsi(values, period=14):
-    if len(values) <= period:
-        return None
-
-    changes = [
-        values[i] - values[i - 1]
-        for i in range(1, len(values))
-    ]
-
-    gains = [max(x, 0) for x in changes]
-    losses = [abs(min(x, 0)) for x in changes]
-
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-
-    for i in range(period, len(gains)):
-        avg_gain = (
-            avg_gain * (period - 1) + gains[i]
-        ) / period
-
-        avg_loss = (
-            avg_loss * (period - 1) + losses[i]
-        ) / period
-
+def rsi(values: List[float], period: int = 14) -> float:
+    if len(values) < period + 1:
+        raise ValueError("Not enough candles for RSI")
+    gains, losses = [], []
+    for i in range(1, period + 1):
+        change = values[i] - values[i - 1]
+        gains.append(max(change, 0))
+        losses.append(max(-change, 0))
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    for i in range(period + 1, len(values)):
+        change = values[i] - values[i - 1]
+        avg_gain = (avg_gain * (period - 1) + max(change, 0)) / period
+        avg_loss = (avg_loss * (period - 1) + max(-change, 0)) / period
     if avg_loss == 0:
-        return 100
-
+        return 100.0
     rs = avg_gain / avg_loss
-    return 100 - 100 / (1 + rs)
+    return 100 - (100 / (1 + rs))
 
+def macd_histogram(values: List[float]) -> float:
+    if len(values) < 35:
+        raise ValueError("Not enough candles for MACD")
+    # Standard MACD: EMA12 - EMA26, with EMA9 signal line.
+    macd_line = []
+    for i in range(26, len(values) + 1):
+        subset = values[:i]
+        macd_line.append(ema(subset, 12) - ema(subset, 26))
+    signal = ema(macd_line, 9)
+    return macd_line[-1] - signal
 
-def get_field(bar, field):
-    if isinstance(bar, dict):
-        return bar.get(field)
+def get_candles(symbol: str):
+    # OTCharts library/API method may vary by provider version.
+    client = Client(api_key=OTCHARTS_API_KEY) if OTCHARTS_API_KEY else Client()
+    return client.candles("PocketOption", symbol, tf=TIMEFRAME_SECONDS, limit=CANDLE_LIMIT)
 
-    return getattr(bar, field, None)
+def analyze(symbol: str) -> Dict[str, Any]:
+    candles = get_candles(symbol)
+    if not candles or len(candles) < 205:
+        return {"signal": "WAIT", "reason": "Not enough candle data", "price": None, "score": 0}
 
+    # Expected candle fields: open, high, low, close. Accept dicts or objects.
+    def field(c, key):
+        return c[key] if isinstance(c, dict) else getattr(c, key)
 
-def analyze_pair(symbol):
-    try:
-        bars = client.candles(
-            "otc",
-            symbol,
-            tf=60,
-            limit=100,
-        )
+    closes = [float(field(c, "close")) for c in candles]
+    opens = [float(field(c, "open")) for c in candles]
+    highs = [float(field(c, "high")) for c in candles]
+    lows = [float(field(c, "low")) for c in candles]
 
-        if not bars or len(bars) < 50:
-            return {
-                "signal": "NO SIGNAL",
-                "reason": "Not enough candle data",
-            }
+    e9 = ema(closes, EMA_FAST)
+    e21 = ema(closes, EMA_MID)
+    e50 = ema(closes, EMA_SLOW)
+    e200 = ema(closes, EMA_LONG)
+    r = rsi(closes, RSI_PERIOD)
+    m = macd_histogram(closes)
+    last_close, last_open = closes[-1], opens[-1]
 
-        closes = []
+    buy_score = 0
+    sell_score = 0
+    reasons = []
 
-        for bar in bars:
-            close = get_field(bar, "close")
+    if e9 > e21: buy_score += 1; reasons.append("EMA9 > EMA21")
+    elif e9 < e21: sell_score += 1; reasons.append("EMA9 < EMA21")
 
-            if close is not None:
-                closes.append(float(close))
+    if e21 > e50 > e200: buy_score += 2; reasons.append("Trend up (EMA21/50/200)")
+    elif e21 < e50 < e200: sell_score += 2; reasons.append("Trend down (EMA21/50/200)")
 
-        if len(closes) < 50:
-            return {
-                "signal": "NO SIGNAL",
-                "reason": "Invalid candle data",
-            }
+    if m > 0: buy_score += 1; reasons.append("MACD positive")
+    elif m < 0: sell_score += 1; reasons.append("MACD negative")
 
-        price = closes[-1]
+    if 52 <= r <= 68: buy_score += 1; reasons.append(f"RSI bullish ({r:.1f})")
+    elif 32 <= r <= 48: sell_score += 1; reasons.append(f"RSI bearish ({r:.1f})")
+    elif r > 72: reasons.append(f"RSI overbought ({r:.1f}) — filter")
+    elif r < 28: reasons.append(f"RSI oversold ({r:.1f}) — filter")
 
-        e9 = ema(closes, 9)
-        e21 = ema(closes, 21)
-        e50 = ema(closes, 50)
-        r = rsi(closes)
+    if last_close > last_open: buy_score += 1; reasons.append("Last candle bullish")
+    elif last_close < last_open: sell_score += 1; reasons.append("Last candle bearish")
 
-        if None in (e9, e21, e50, r):
-            return {
-                "signal": "NO SIGNAL",
-                "reason": "Indicators unavailable",
-            }
+    # Conservative agreement filter: require score 5+ and at least 2 points edge.
+    if buy_score >= 5 and buy_score >= sell_score + 2:
+        signal = "BUY 🟢"
+    elif sell_score >= 5 and sell_score >= buy_score + 2:
+        signal = "SELL 🔴"
+    else:
+        signal = "WAIT ⏳"
 
-        bullish = 0
-        bearish = 0
-
-        bullish += int(e9 > e21)
-        bearish += int(e9 < e21)
-
-        bullish += int(e21 > e50)
-        bearish += int(e21 < e50)
-
-        bullish += int(price > e9)
-        bearish += int(price < e9)
-
-        bullish += int(r > 50)
-        bearish += int(r < 50)
-
-        if r >= 70 or r <= 30:
-            signal = "NO SIGNAL"
-            reason = "RSI extreme"
-        elif bullish >= 4:
-            signal = "BUY"
-            reason = "Bullish trend"
-        elif bearish >= 4:
-            signal = "SELL"
-            reason = "Bearish trend"
-        else:
-            signal = "NO SIGNAL"
-            reason = "Market unclear"
-
-        return {
-            "signal": signal,
-            "price": round(price, 5),
-            "rsi": round(r, 2),
-            "trend": "BULLISH" if bullish > bearish else "BEARISH",
-            "reason": reason,
-            "timeframe": "M1",
-            "expiry": 30,
-        }
-
-    except Exception as error:
-        logger.exception("OTCharts error")
-        return {
-            "signal": "ERROR",
-            "reason": str(error),
-        }
-
-
-@app.route("/api/signal", methods=["POST"])
-def get_signal():
-    data = request.get_json(silent=True) or {}
-
-    init_data = data.get("initData", "")
-    pair = data.get("pair", "")
-
-    if not verify_telegram_data(init_data):
-        return jsonify({
-            "signal": "ERROR",
-            "reason": "Telegram validation failed",
-        }), 401
-
-    pair = PAIR_ALIASES.get(pair, pair)
-
-    if pair not in PAIRS:
-        return jsonify({
-            "signal": "ERROR",
-            "reason": "Invalid pair: " + str(pair),
-        }), 400
-
-    return jsonify(analyze_pair(pair))
-
+    return {
+        "signal": signal,
+        "reason": " | ".join(reasons) if reasons else "No clear trend",
+        "price": last_close,
+        "score": f"BUY {buy_score}/6 • SELL {sell_score}/6",
+        "rsi": r,
+        "ema9": e9,
+        "ema21": e21,
+        "ema50": e50,
+        "ema200": e200,
+        "macd": m,
+    }
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [[
-        InlineKeyboardButton(
-            "📊 Open Signal App",
-            web_app=WebAppInfo(url=WEBAPP_URL),
-        )
-    ]]
-
     await update.message.reply_text(
-        "🚀 OTC SIGNAL BOT\n\n"
-        "Timeframe: M1\n"
-        "Expiry: 30 Seconds\n\n"
-        "Press below to open the app.",
-        reply_markup=InlineKeyboardMarkup(keyboard),
+        "🤖 OTC MULTI-PAIR SIGNAL BOT\\n\\nChoose a pair to analyze on M1 (1-minute candles).",
+        reply_markup=pair_menu()
     )
 
+async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Choose an OTC pair:", reply_markup=pair_menu())
 
-def run_flask():
-    app.run(
-        host="0.0.0.0",
-        port=PORT,
-        debug=False,
-        use_reloader=False,
-    )
+async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.args:
+        symbol = context.args[0].upper()
+        if not any(s.upper() == symbol for _, s in PAIRS):
+            await update.message.reply_text("Unknown pair. Use /pairs to select a supported pair.")
+            return
+        await send_signal(update.message, symbol)
+    else:
+        await update.message.reply_text("Choose a pair:", reply_markup=pair_menu())
 
+async def send_signal(message, symbol: str):
+    label = next((name for name, s in PAIRS if s == symbol), symbol)
+    try:
+        result = analyze(symbol)
+        text = (
+            f"📈 {label}\\n"
+            f"⏱ Timeframe: M1 (1 minute)\\n"
+            f"🎯 Signal: {result['signal']}\\n"
+            f"💵 Price: {result['price'] if result['price'] is not None else 'N/A'}\\n"
+            f"📊 Strength: {result['score']}\\n"
+            f"🧠 RSI: {result.get('rsi', 0):.1f}\\n"
+            f"📌 Analysis: {result['reason']}\\n\\n"
+            "Signals are technical estimates, not guaranteed outcomes."
+        )
+        await message.reply_text(text, reply_markup=main_menu(symbol))
+    except Exception as e:
+        logger.exception("Signal error for %s", symbol)
+        await message.reply_text(
+            f"⚠️ Could not load data for {label}.\\n"
+            f"Provider/API may not support this OTC symbol or its method may differ.\\n"
+            f"Error: {str(e)[:250]}",
+            reply_markup=main_menu(symbol)
+        )
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+
+    if data == "menu":
+        await query.edit_message_text("Choose an OTC pair:", reply_markup=pair_menu())
+    elif data == "help":
+        await query.edit_message_text(
+            "Commands:\\n/start — start bot\\n/pairs — choose pair\\n/signal — choose pair\\n"
+            "/signal EURUSD_otc — analyze one pair\\n\\nTimeframe: M1. "
+            "BUY/SELL are indicator-based estimates; WAIT means no strong agreement.",
+            reply_markup=main_menu()
+        )
+    elif data.startswith("pair:"):
+        symbol = data.split(":", 1)[1]
+        await query.edit_message_text(f"Analyzing {symbol}…")
+        await send_signal(query.message, symbol)
+    elif data.startswith("signal:"):
+        symbol = data.split(":", 1)[1]
+        await query.edit_message_text(f"Refreshing {symbol}…")
+        await send_signal(query.message, symbol)
 
 def main():
-    if not BOT_TOKEN or not API_KEY or not WEBAPP_URL:
-        raise RuntimeError("Missing Railway environment variables")
-
-    threading.Thread(
-        target=run_flask,
-        daemon=True,
-    ).start()
-
-    bot = Application.builder().token(BOT_TOKEN).build()
-    bot.add_handler(CommandHandler("start", start))
-
-    logger.info("Bot starting")
-    bot.run_polling()
-
+    if not BOT_TOKEN:
+        raise RuntimeError("Missing BOT_TOKEN Railway environment variable")
+    if not OTCHARTS_API_KEY:
+        logger.warning("OTCHARTS_API_KEY is not set; provider may reject requests")
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("pairs", pairs_command))
+    app.add_handler(CommandHandler("signal", signal_command))
+    app.add_handler(CallbackQueryHandler(button_handler))
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
