@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from flask import Flask, jsonify, send_from_directory, request
 from otcharts import Client
-from telegram import Update, ReplyKeyboardMarkup
+from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 # -------------------- Configuration --------------------
@@ -192,9 +192,13 @@ def api_signal():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [["/signal", "/pairs"], ["/help"]]
     await update.message.reply_text(
-        "GPT TRADE OTC is running. Use /signal for a technical signal.",
+        "GPT TRADE OTC is running. Use /signal PAIR TIMEFRAME, e.g. /signal EUR/USD OTC M1.",
         reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
     )
+    dashboard = InlineKeyboardMarkup([[InlineKeyboardButton(
+        "Open OTC Dashboard", url="https://sparkling-unity-production-8edae5c7.up.railway.app"
+    )]])
+    await update.message.reply_text("Open the dashboard to choose a pair and timeframe:", reply_markup=dashboard)
 
 
 async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -204,23 +208,33 @@ async def pairs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pair = "EUR/USD OTC"
     timeframe = "M1"
-    if context.args:
-        requested = " ".join(context.args).upper()
-        for label in PAIRS:
-            if requested in (label.upper(), PAIRS[label].upper()):
-                pair = label
-                break
+    args = [item.upper() for item in context.args]
+    for item in args:
+        if item in TIMEFRAMES:
+            timeframe = item
+            break
+    requested = " ".join(item for item in args if item not in TIMEFRAMES)
+    for label, symbol in PAIRS.items():
+        if label.upper() in requested or symbol.upper() in requested:
+            pair = label
+            break
     try:
         result = analyze(pair, timeframe)
+        rsi_value = result["rsi"]
+        rsi_text = f"{rsi_value:.2f}" if rsi_value is not None else "N/A"
         text = (
-            f"{result['pair']} · {result['timeframe']}\n"
-            f"Signal: {result['signal']}\n"
-            f"Strength: {result['strength']}%\n"
-            f"Price: {result['price']}\n"
-            f"RSI: {result['rsi']:.2f}\n\n"
-            "Prediction only — profit is not guaranteed."
+            f"{result['pair']} · {result['timeframe']}\\n"
+            f"Signal: {result['signal']}\\n"
+            f"Strength: {result['strength']}%\\n"
+            f"Price: {result['price']}\\n"
+            f"RSI: {rsi_text}\\n"
+            f"BUY / SELL score: {result['buy_score']} / {result['sell_score']}\\n\\n"
+            "Technical prediction only — profit is not guaranteed."
         )
-        await update.message.reply_text(text)
+        dashboard = InlineKeyboardMarkup([[InlineKeyboardButton(
+            "Open Dashboard", url="https://sparkling-unity-production-8edae5c7.up.railway.app"
+        )]])
+        await update.message.reply_text(text, reply_markup=dashboard)
     except Exception as exc:
         logger.exception("Telegram signal failed")
         await update.message.reply_text(f"Could not get a signal: {exc}")
@@ -228,9 +242,10 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "/start - Open bot\n/pairs - List available OTC pairs\n"
-        "/signal - Get EUR/USD OTC M1 signal\n"
-        "For another pair: /signal GBP/USD OTC"
+        "/start - Open bot and dashboard link\\n/pairs - List available OTC pairs\\n"
+        "/signal - Get EUR/USD OTC M1 signal\\n"
+        "Choose pair/timeframe: /signal EUR/USD OTC M1\\n"
+        "Examples: /signal GBP/USD OTC M5, /signal USD/JPY OTC S15"
     )
 
 
