@@ -175,9 +175,20 @@ def analyze(pair_label, timeframe_label):
     else:
         higher_direction = "WAIT"
 
-    # If the higher timeframe disagrees or is neutral, avoid a directional signal.
-    if signal in ("BUY", "SELL") and higher_direction != signal:
-        signal = "WAIT"
+    # Always return a directional label (BUY or SELL), using the stronger score
+    # and higher-timeframe trend as a tie-breaker. Strength is a technical score,
+    # not a probability or guarantee of profit.
+    if higher_direction in ("BUY", "SELL") and signal != higher_direction:
+        signal = higher_direction
+    elif signal == "WAIT":
+        if buy_score > sell_score:
+            signal = "BUY"
+        elif sell_score > buy_score:
+            signal = "SELL"
+        elif momentum >= 0:
+            signal = "BUY"
+        else:
+            signal = "SELL"
 
     strength = max(buy_score, sell_score) * 100 // len(checks)
     checklist = [
