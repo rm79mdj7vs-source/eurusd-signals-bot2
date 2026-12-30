@@ -124,6 +124,7 @@ def analyze(pair_label, timeframe_label):
 
     fast = ema(closes, 50)
     slow = ema(closes, 200)
+    ema20 = ema(closes, 20)
     current = closes[-1]
     previous = closes[-2]
     momentum = current - closes[-4]
@@ -135,6 +136,8 @@ def analyze(pair_label, timeframe_label):
          fast is not None and slow is not None and fast < slow),
         ("Price above EMA 50", fast is not None and current > fast,
          fast is not None and current < fast),
+        ("Price above EMA 20", ema20 is not None and current > ema20,
+         ema20 is not None and current < ema20),
         ("RSI momentum", current_rsi is not None and 50 < current_rsi < 70,
          current_rsi is not None and 30 < current_rsi < 50),
         ("Recent momentum", momentum > 0, momentum < 0),
@@ -149,9 +152,9 @@ def analyze(pair_label, timeframe_label):
     buy_score = sum(1 for _, buy, _ in checks if buy)
     sell_score = sum(1 for _, _, sell in checks if sell)
 
-    if buy_score >= 5 and buy_score - sell_score >= 3 and current_rsi is not None and current_rsi < 75:
+    if buy_score >= 6 and buy_score - sell_score >= 3 and current_rsi is not None and current_rsi < 75:
         signal = "BUY"
-    elif sell_score >= 5 and sell_score - buy_score >= 3 and current_rsi is not None and current_rsi > 25:
+    elif sell_score >= 6 and sell_score - buy_score >= 3 and current_rsi is not None and current_rsi > 25:
         signal = "SELL"
     else:
         signal = "WAIT"
@@ -169,6 +172,7 @@ def analyze(pair_label, timeframe_label):
         "signal": signal,
         "strength": strength,
         "price": current,
+        "ema20": ema20,
         "ema50": fast,
         "ema200": slow,
         "rsi": current_rsi,
