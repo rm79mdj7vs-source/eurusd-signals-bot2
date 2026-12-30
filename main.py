@@ -159,6 +159,26 @@ def analyze(pair_label, timeframe_label):
     else:
         signal = "WAIT"
 
+    # Confirm the signal against one higher timeframe before issuing BUY/SELL.
+    higher_tf = {"S5": 60, "S15": 60, "S30": 60, "M1": 300, "M5": 900, "M15": 1800, "M30": 1800}[timeframe_label]
+    higher_bars = get_candles(PAIRS[pair_label], higher_tf)
+    higher_closes = [float(value(bar, "close")) for bar in higher_bars[:-1]]
+    higher_ema20 = ema(higher_closes, 20)
+    higher_ema50 = ema(higher_closes, 50)
+    higher_rsi = rsi(higher_closes, 14)
+    if higher_ema20 is None or higher_ema50 is None or higher_rsi is None:
+        higher_direction = "WAIT"
+    elif higher_ema20 > higher_ema50 and higher_closes[-1] > higher_ema20 and higher_rsi > 50:
+        higher_direction = "BUY"
+    elif higher_ema20 < higher_ema50 and higher_closes[-1] < higher_ema20 and higher_rsi < 50:
+        higher_direction = "SELL"
+    else:
+        higher_direction = "WAIT"
+
+    # If the higher timeframe disagrees or is neutral, avoid a directional signal.
+    if signal in ("BUY", "SELL") and higher_direction != signal:
+        signal = "WAIT"
+
     strength = max(buy_score, sell_score) * 100 // len(checks)
     checklist = [
         {"name": name, "buy": bool(buy), "sell": bool(sell)}
@@ -169,6 +189,8 @@ def analyze(pair_label, timeframe_label):
         "pair": pair_label,
         "symbol": PAIRS[pair_label],
         "timeframe": timeframe_label,
+        "confirmation_timeframe": next((label for label, seconds in TIMEFRAMES.items() if seconds == higher_tf), "M30"),
+        "higher_timeframe_direction": higher_direction,
         "signal": signal,
         "strength": strength,
         "price": current,
